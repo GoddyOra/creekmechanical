@@ -23,8 +23,14 @@
 //   pvpro.com.ng/cost-of-solar-installation-in-nigeria-2026/
 //   nerc.gov.ng/faq/electricity-tariffs/
 //   dailyfuels.com/nigeria/
+//
+// Re-checked 2026-09-30: panel, lithium battery and 11 kVA inverter prices sit
+// inside the PVPRO Lagos September 2026 list (pvpro.com.ng/solar-equipment-
+// prices-lagos-september-2026/); tariffs updated from billsguide.ng/
+// electricity-rates (NERC MYTO Band A, Ikeja and Eko DisCos) and
+// dailyfuels.com/nigeria/ (28 Sep 2026).
 
-export const PRICES_LAST_REVIEWED = '2026-09-16';
+export const PRICES_LAST_REVIEWED = '2026-09-30';
 
 export interface PriceBook {
   /** Per watt of panel. */
@@ -92,14 +98,15 @@ export interface TariffBook {
 
 /** All values in NGN. */
 export const DEFAULT_TARIFFS: TariffBook = {
-  // NERC Band A (20+ hours daily supply), the band most solar buyers are on.
-  // Lower bands pay less, which weakens the savings case — edit this to match
-  // the actual band.
-  gridTariffPerKwh: 225,
-  // Volatile: quoted around N1,720/L nationally in September 2026, with Abuja
-  // spiking past N2,000/L in the same month, and NBS monthly averages running
-  // higher still. This is the single most uncertain number here.
-  dieselPerLitre: 1900,
+  // NERC Band A (20+ hours daily supply), the band most solar buyers are on:
+  // N209.50/kWh for Ikeja Electric and Eko DisCo (MYTO). N225 was the April
+  // 2024 figure. Lower bands pay less, which weakens the savings case — edit
+  // this to match the actual band.
+  gridTariffPerKwh: 209.5,
+  // Volatile: N1,832/L national average on 28 Sep 2026 (DailyFuels), with
+  // Abuja spiking past N2,000/L in the same month. This is the single most
+  // uncertain number here.
+  dieselPerLitre: 1832,
   generatorLitresPerKwh: 0.4,
   generatorDisplacedFraction: 0.5,
 };

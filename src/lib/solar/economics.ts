@@ -14,6 +14,13 @@
 // fuel in eq. 1/12) and the nomenclature labels `Re`/`Rd` backwards relative
 // to how eq. (13) uses them — the (1-T) tax shield belongs to debt.
 //
+// Two formula problems are corrected too. Equations (4) and (6) spread the
+// capital by dividing by n, which ignores interest on the capital and
+// understates the annual cost by n x CRF (2.35x at 10% over 20 years); both
+// use the capital recovery factor here. And every indicator — NPV, BCR, IRR
+// hurdle, payback AND LCOE — is discounted at ONE rate, so LCOE can be
+// compared with a tariff on the same basis as NPV.
+//
 // All money is in the base currency (NGN); the UI converts for display.
 // Pure: no DOM, no fetch.
 
@@ -23,8 +30,15 @@ import type { PriceBook, TariffBook } from './prices.ts';
 export interface EconomicSettings {
   /** Plant life in years. */
   lifeYears: number;
-  /** Battery service life in years, for the replacement term in eq. (3). */
+  /** Lithium battery service life in years, for the replacement term in eq. (3). */
   batteryLifeYears: number;
+  /**
+   * Lead-acid / tubular service life in years. Course slide 208: 200-1,000
+   * cycles, i.e. roughly 1-3 years of daily cycling at 50% depth of discharge.
+   */
+  leadAcidBatteryLifeYears: number;
+  /** Inverter service life in years (slide 245: warranties run 5-10 years). */
+  inverterLifeYears: number;
   /** Annual O&M as a fraction of initial investment (`m` in the paper). */
   omFraction: number;
   /** Real rate of return (`I` in the paper). */
@@ -51,6 +65,14 @@ export interface EconomicSettings {
   costOfDebt: number;
   /** Company tax rate. Zero for a residential system. */
   taxRate: number;
+  /** Inflation, to turn the nominal WACC of eq. (13) into a real rate (Fisher). */
+  inflationRate: number;
+  /**
+   * Which rate discounts EVERY indicator. 'real-rate' (default): the real
+   * rate of return I, as in the paper's Table 14. 'wacc': eq. (13)'s WACC,
+   * converted from nominal to real with the inflation rate.
+   */
+  discountBasis: 'real-rate' | 'wacc';
 
   /** Benefit basis for eq. (7). */
   benefitBasis: 'avoided-cost' | 'selling-price';
@@ -61,6 +83,8 @@ export interface EconomicSettings {
 export const DEFAULT_ECONOMIC_SETTINGS: EconomicSettings = {
   lifeYears: 20,
   batteryLifeYears: 10,
+  leadAcidBatteryLifeYears: 3,
+  inverterLifeYears: 10,
   omFraction: 0.03,
   realRateOfReturn: 0.10,
   degradationRate: 0.005,
@@ -71,9 +95,14 @@ export const DEFAULT_ECONOMIC_SETTINGS: EconomicSettings = {
   annualLabour: 0,
 
   equityShare: 1,
-  costOfEquity: 0.17,
+  // Paper Table 13: nominal return on equity 29%, nominal cost of debt 24%.
+  // (Its 17% is the after-tax WACC, not the cost of equity.)
+  costOfEquity: 0.29,
   costOfDebt: 0.24,
   taxRate: 0,
+  // NBS headline inflation, August 2026: 15.39%.
+  inflationRate: 0.1539,
+  discountBasis: 'real-rate',
 
   benefitBasis: 'avoided-cost',
   hybridDieselLitresPerYear: 0,
@@ -90,9 +119,23 @@ export function annuityFactor(rate: number, years: number): number {
   return ((1 + rate) ** years - 1) / (rate * (1 + rate) ** years);
 }
 
+/** Capital recovery factor CRF(I, n) = 1 / A(I, n). */
+export function capitalRecoveryFactor(rate: number, years: number): number {
+  const A = annuityFactor(rate, years);
+  return A > 0 ? 1 / A : 0;
+}
+
+/** Fisher relation: real rate from a nominal rate and inflation. */
+export function realFromNominal(nominal: number, inflation: number): number {
+  return (1 + nominal) / (1 + inflation) - 1;
+}
+
 // ---------------------------------------------------------------------------
 // (1) Total capital investment cost
-//     C = C_PV + C_INV + C_BAT + C_CC + C_BOS + C_INST + C_R
+//     C = C_PV + C_INV + C_BAT + C_CC + C_BOS + C_MOUNT + C_INST + contingency
+//     Capital items only. The paper's eq. (1) also adds C_F (a yearly fuel
+//     bill) and C_R (yearly labour, repair, insurance, taxes); those recur
+//     every year and live in M, eq. (3).
 // ---------------------------------------------------------------------------
 
 export interface CapitalCost {
@@ -123,10 +166,11 @@ export function computeCapitalCost(
   const controller = sizing.controller.ratedAmps * controllerUnits * prices.controllerPerAmp;
 
   const cableCost = sizing.cables.reduce((sum, seg) => {
-    const runs = seg.name.includes('Controller → battery') ? controllerUnits : 1;
+    const runs = seg.name.includes('Controller → battery') || seg.name.startsWith('PV array') ? controllerUnits : 1;
     return sum + seg.lengthM * 2 * seg.requiredMm2 * prices.cablePerMetreMm2 * runs;
   }, 0);
-  const breakerCost = (sizing.breakers.length + (controllerUnits - 1)) * prices.breakerEach;
+  // PV and controller->battery breakers are one per controller.
+  const breakerCost = (sizing.breakers.length + 2 * (controllerUnits - 1)) * prices.breakerEach;
   const spdCost = 2 * prices.spdEach; // one DC, one AC
   const balanceOfSystem = cableCost + breakerCost + spdCost;
 
@@ -207,43 +251,83 @@ export function computeAnnualEnergy(
 
 export interface OmResult {
   baseOm: number;
+  /** Battery replacements as an equivalent annual cost (present value x CRF). */
   batteryReplacementAnnualised: number;
+  /** Inverter replacements, same basis. */
+  inverterReplacementAnnualised: number;
   labour: number;
   total: number;
   replacementCount: number;
   replacementYears: number[];
+  inverterReplacementYears: number[];
 }
 
-export function computeOm(capital: CapitalCost, econ: EconomicSettings): OmResult {
+/** Years inside the plant life at which a component of the given life is replaced. */
+function replacementSchedule(componentLife: number, plantLife: number): number[] {
+  const years: number[] = [];
+  if (componentLife > 0) {
+    for (let t = componentLife; t < plantLife; t += componentLife) years.push(t);
+  }
+  return years;
+}
+
+/**
+ * Equivalent annual cost of replacing `cost` in each of `years`: the present
+ * value of the replacements spread over the life with the capital recovery
+ * factor. This keeps NPV/BCR/IRR (which see an annual M) consistent with the
+ * year-indexed LCOE (which sees the replacement in the year it falls).
+ */
+function annualisedReplacement(cost: number, years: number[], rate: number, life: number): number {
+  if (years.length === 0 || life <= 0) return 0;
+  if (Math.abs(rate) < 1e-12) return (cost * years.length) / life;
+  const pv = years.reduce((sum, t) => sum + cost / (1 + rate) ** t, 0);
+  return pv * capitalRecoveryFactor(rate, life);
+}
+
+export function computeOm(
+  capital: CapitalCost,
+  econ: EconomicSettings,
+  opts: { batteryLifeYears?: number; rate?: number } = {}
+): OmResult {
+  const rate = opts.rate ?? econ.realRateOfReturn;
   const baseOm = capital.total * econ.omFraction;
 
-  const replacementYears: number[] = [];
-  if (econ.batteryLifeYears > 0) {
-    for (let t = econ.batteryLifeYears; t < econ.lifeYears; t += econ.batteryLifeYears) {
-      replacementYears.push(t);
-    }
-  }
-  const replacementCount = replacementYears.length;
-  const batteryReplacementAnnualised =
-    econ.lifeYears > 0 ? (capital.battery * replacementCount) / econ.lifeYears : 0;
+  const replacementYears = replacementSchedule(opts.batteryLifeYears ?? econ.batteryLifeYears, econ.lifeYears);
+  const inverterReplacementYears = replacementSchedule(econ.inverterLifeYears, econ.lifeYears);
+  const batteryReplacementAnnualised = annualisedReplacement(capital.battery ?? 0, replacementYears, rate, econ.lifeYears);
+  const inverterReplacementAnnualised = annualisedReplacement(capital.inverter ?? 0, inverterReplacementYears, rate, econ.lifeYears);
 
   return {
     baseOm,
     batteryReplacementAnnualised,
+    inverterReplacementAnnualised,
     labour: econ.annualLabour,
-    total: baseOm + batteryReplacementAnnualised + econ.annualLabour,
-    replacementCount,
+    total: baseOm + batteryReplacementAnnualised + inverterReplacementAnnualised + econ.annualLabour,
+    replacementCount: replacementYears.length,
     replacementYears,
+    inverterReplacementYears,
   };
 }
 
 // ---------------------------------------------------------------------------
-// (4) Annual revenue   AR = (C/n)[1 + m A(I,n)]
+// (4) Annual revenue requirement
+//     Paper:     AR = (C/n)[1 + m A(I,n)]
+//     Corrected: AR = C (CRF + m)
 // ---------------------------------------------------------------------------
 
-export function computeAnnualRevenue(capital: number, omFraction: number, econ: EconomicSettings): number {
+/**
+ * The paper's printed form. It present-values the O&M but then divides the
+ * lifetime cost by n, which ignores interest on the capital. Kept so the
+ * paper's own Tables 17-18 can be reproduced ($41,666,511).
+ */
+export function computeAnnualRevenuePaperForm(capital: number, omFraction: number, econ: EconomicSettings): number {
   const A = annuityFactor(econ.realRateOfReturn, econ.lifeYears);
   return (capital / econ.lifeYears) * (1 + omFraction * A);
+}
+
+/** The annual amount that exactly recovers capital plus O&M at rate I. */
+export function computeAnnualRevenue(capital: number, omFraction: number, econ: EconomicSettings): number {
+  return capital * (capitalRecoveryFactor(econ.realRateOfReturn, econ.lifeYears) + omFraction);
 }
 
 // ---------------------------------------------------------------------------
@@ -265,11 +349,17 @@ export function computeFuelCost(econ: EconomicSettings, tariffs: TariffBook): nu
 }
 
 // ---------------------------------------------------------------------------
-// (6) Cost per kWh generated
-//     C_pkW = (C / (N n)) (1 / (P_R x capacityFactor)) [1 + m A(I,n)]
+// (6) Cost per kWh
+//     Paper:     C_pkW = (C / (N n)) (1 / (P_R x CF)) [1 + m A(I,n)]
+//     Corrected: C_pkWh = C (CRF + m) / E_useful
 // ---------------------------------------------------------------------------
 
-export function computeCostPerKwh(
+/**
+ * The paper's printed form (with its `C_F` read as capacity factor). It
+ * inherits the divide-by-n of eq. (4) and divides by gross output, ignoring
+ * the losses in eq. (2) — so it understates the cost of a usable kWh.
+ */
+export function computeCostPerKwhPaperForm(
   capital: number,
   arrayKw: number,
   energy: EnergyResult,
@@ -280,6 +370,17 @@ export function computeCostPerKwh(
   if (annualKwh <= 0 || econ.lifeYears <= 0) return Number.NaN;
   const A = annuityFactor(econ.realRateOfReturn, econ.lifeYears);
   return (capital / (annualKwh * econ.lifeYears)) * (1 + omFraction * A);
+}
+
+/** Cost of one kWh the loads actually use: annualised cost / useful energy. */
+export function computeCostPerKwh(
+  capital: number,
+  energy: EnergyResult,
+  omFraction: number,
+  econ: EconomicSettings
+): number {
+  if (energy.usefulKwh <= 0 || econ.lifeYears <= 0) return Number.NaN;
+  return computeAnnualRevenue(capital, omFraction, econ) / energy.usefulKwh;
 }
 
 // ---------------------------------------------------------------------------
@@ -462,8 +563,10 @@ export function computeLcoe(
   let finalYearKwh = 0;
 
   for (let t = 1; t <= econ.lifeYears; t++) {
-    const isReplacementYear = om.replacementYears.includes(t);
-    const costT = baseAnnualCost + (isReplacementYear ? capital.battery : 0);
+    const costT =
+      baseAnnualCost +
+      (om.replacementYears.includes(t) ? capital.battery : 0) +
+      (om.inverterReplacementYears.includes(t) ? capital.inverter : 0);
     discountedCost += ((1 - econ.taxRate) * costT) / (1 + discountRate) ** t;
 
     // Useful, not generated: this LCOE is compared against a grid tariff, so
@@ -550,7 +653,15 @@ export interface EconomicsResult {
   bcr: number;
   irr: number | null;
   lcoe: LcoeResult;
+  /** The single rate every indicator was discounted at (real). */
   discountRate: number;
+  /** Eq. (13), nominal. */
+  wacc: number;
+  /** Eq. (13) converted to real with the inflation rate. */
+  realWacc: number;
+  /** The paper's printed forms of (4) and (6), for comparison only. */
+  annualRevenuePaperForm: number;
+  costPerKwhPaperForm: number;
   roi: RoiResult;
   notes: string[];
 }
@@ -567,6 +678,8 @@ export function sanitizeEconomicSettings(input: EconomicSettings): EconomicSetti
     ...input,
     lifeYears: Math.round(num(input.lifeYears, 1, 100, 20)),
     batteryLifeYears: Math.round(num(input.batteryLifeYears, 1, 100, 10)),
+    leadAcidBatteryLifeYears: Math.round(num(input.leadAcidBatteryLifeYears, 1, 100, 3)),
+    inverterLifeYears: Math.round(num(input.inverterLifeYears, 1, 100, 10)),
     omFraction: num(input.omFraction, 0, 5, 0.03),
     realRateOfReturn: num(input.realRateOfReturn, 0, 5, 0.1),
     degradationRate: num(input.degradationRate, 0, 0.5, 0.005),
@@ -579,6 +692,8 @@ export function sanitizeEconomicSettings(input: EconomicSettings): EconomicSetti
     costOfEquity: num(input.costOfEquity, 0, 5, 0.17),
     costOfDebt: num(input.costOfDebt, 0, 5, 0.24),
     taxRate: num(input.taxRate, 0, 0.99, 0),
+    inflationRate: num(input.inflationRate, 0, 5, 0.1539),
+    discountBasis: input.discountBasis === 'wacc' ? 'wacc' : 'real-rate',
     hybridDieselLitresPerYear: num(input.hybridDieselLitresPerYear, 0, Number.MAX_SAFE_INTEGER, 0),
   };
 }
@@ -597,38 +712,60 @@ export function computeEconomics(
   const { settings: sizingSettings } = sanitizeSettings(rawSizingSettings);
   const capital = computeCapitalCost(sizing, sizingSettings, prices);
   const energy = computeAnnualEnergy(sizing, sizingSettings, econ);
-  const om = computeOm(capital, econ);
   const fuelCost = computeFuelCost(econ, tariffs);
-  const discountRate = computeWacc(econ);
+
+  // ONE discount rate for every indicator. Eq. (13) is nominal; tariffs and
+  // prices here are in today's money, so a WACC is converted to real first.
+  const wacc = computeWacc(econ);
+  const realWacc = realFromNominal(wacc, econ.inflationRate);
+  const discountRate = econ.discountBasis === 'wacc' ? Math.max(0, realWacc) : econ.realRateOfReturn;
+  const econR: EconomicSettings = { ...econ, realRateOfReturn: discountRate };
+
+  const batteryLifeYears =
+    sizingSettings.batteryChemistry === 'lead-acid' ? econ.leadAcidBatteryLifeYears : econ.batteryLifeYears;
+  const om = computeOm(capital, econ, { batteryLifeYears, rate: discountRate });
 
   const arrayKw = sizing.array.arrayWatts / 1000;
   // Effective m: real annual O&M as a fraction of capital, so equations (4)
-  // and (6) see the battery replacement too.
+  // and (6) see the replacements too.
   const effectiveOmFraction = capital.total > 0 ? om.total / capital.total : econ.omFraction;
-  const costPerKwh = computeCostPerKwh(capital.total, arrayKw, energy, effectiveOmFraction, econ);
+  const costPerKwh = computeCostPerKwh(capital.total, energy, effectiveOmFraction, econR);
+  const costPerKwhPaperForm = computeCostPerKwhPaperForm(capital.total, arrayKw, energy, effectiveOmFraction, econR);
   const benefit = computeAnnualBenefit(energy, econ, tariffs, costPerKwh);
-  const annualRevenue = computeAnnualRevenue(capital.total, effectiveOmFraction, econ);
+  const annualRevenue = computeAnnualRevenue(capital.total, effectiveOmFraction, econR);
+  const annualRevenuePaperForm = computeAnnualRevenuePaperForm(capital.total, effectiveOmFraction, econR);
 
   // Every annuity-based indicator uses the ABSOLUTE annual O&M from equation
-  // (3), not m·C — otherwise the battery replacement term never reaches them.
+  // (3), not m·C — otherwise the replacement terms never reach them.
   const omAnnual = om.total;
-  const npv = computeNpv(capital.total, benefit.total, omAnnual, econ);
-  const bcr = computeBcr(capital.total, benefit.total, omAnnual, econ);
-  const irr = computeIrr(capital.total, benefit.total, omAnnual, econ);
-  const payback = computePayback(capital.total, benefit.total, omAnnual, econ);
+  const npv = computeNpv(capital.total, benefit.total, omAnnual, econR);
+  const bcr = computeBcr(capital.total, benefit.total, omAnnual, econR);
+  const irr = computeIrr(capital.total, benefit.total, omAnnual, econR);
+  const payback = computePayback(capital.total, benefit.total, omAnnual, econR);
   const lcoe = computeLcoe(capital, energy, om, fuelCost, econ, discountRate);
   const roi = computeRoi(capital.total, benefit.total, om.total, npv, econ);
 
   const notes: string[] = [];
   notes.push('Equation (5), cost of fuel, is zero: sunlight has no fuel cost. This is the largest structural difference from the biomass case the equations came from.');
-  notes.push('Equation (8) is implemented as the standard discounted payback, -ln(1 - C·I/(B_A - M))/ln(1+I). The source paper prints it without the interest multiplier on C, which makes the logarithm undefined for any project whose annual benefit is smaller than its capital cost — i.e. essentially all of them.');
+  notes.push(
+    `Every indicator is discounted at ${(discountRate * 100).toFixed(1)}% real (${econ.discountBasis === 'wacc' ? 'the equation (13) WACC converted with the Fisher relation' : 'the real rate of return I'}). Equation (13) gives a nominal WACC of ${(wacc * 100).toFixed(1)}%, or ${(realWacc * 100).toFixed(1)}% real at ${(econ.inflationRate * 100).toFixed(2)}% inflation.`
+  );
+  notes.push(
+    `Equations (4) and (6) use the capital recovery factor, C(CRF + m). The paper's printed forms divide by n instead and give ${Number.isFinite(annualRevenuePaperForm) ? annualRevenuePaperForm.toFixed(0) : '—'} NGN/yr and ${Number.isFinite(costPerKwhPaperForm) ? costPerKwhPaperForm.toFixed(2) : '—'} NGN/kWh, which understate the cost of a usable kWh.`
+  );
+  notes.push('Equation (8) is the standard discounted payback, -ln(1 - I·C/(B_A - M))/ln(1+I). The paper prints the numerator as "IC", which must be read as I × C; its nomenclature also defines I_C as the investment cost, and read that way the logarithm is undefined.');
+  const replParts: string[] = [];
   if (om.replacementCount > 0) {
-    notes.push(
-      `Equation (3) includes ${om.replacementCount} battery replacement${om.replacementCount > 1 ? 's' : ''} at year ${om.replacementYears.join(', ')} — the paper has no analogue for this, and leaving it out would flatter the result badly.`
-    );
-  } else {
-    notes.push('No battery replacement falls inside the system life at the chosen battery life, so equation (3) carries no replacement term.');
+    replParts.push(`${om.replacementCount} battery replacement${om.replacementCount > 1 ? 's' : ''} (year ${om.replacementYears.join(', ')}, ${batteryLifeYears}-year ${sizingSettings.batteryChemistry} life)`);
   }
+  if (om.inverterReplacementYears.length > 0) {
+    replParts.push(`${om.inverterReplacementYears.length} inverter replacement${om.inverterReplacementYears.length > 1 ? 's' : ''} (year ${om.inverterReplacementYears.join(', ')})`);
+  }
+  notes.push(
+    replParts.length > 0
+      ? `Equation (3) includes ${replParts.join(' and ')}, as equivalent annual costs — the paper has no analogue for these, and leaving them out would flatter the result badly.`
+      : 'No battery or inverter replacement falls inside the system life, so equation (3) carries no replacement term.'
+  );
   notes.push(
     `Equation (12) is year-indexed at ${(econ.degradationRate * 100).toFixed(2)}%/yr degradation, so output falls to ${lcoe.finalYearKwh.toFixed(0)} kWh by year ${econ.lifeYears}. The paper's constant-output annuity shortcut would overstate lifetime energy.`
   );
@@ -654,6 +791,7 @@ export function computeEconomics(
 
   return {
     capital, energy, om, annualRevenue, fuelCost, costPerKwh, benefit,
-    payback, npv, bcr, irr, lcoe, discountRate, roi, notes,
+    payback, npv, bcr, irr, lcoe, discountRate, wacc, realWacc,
+    annualRevenuePaperForm, costPerKwhPaperForm, roi, notes,
   };
 }

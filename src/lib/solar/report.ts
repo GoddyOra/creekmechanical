@@ -45,13 +45,15 @@ export function formatSolarReport(
   }
   out.push(line('  Total running power', `${(sizing.audit.totalRunningWatts / 1000).toFixed(3)} kW`));
   out.push(line('  Grand total design power', `${(sizing.audit.grandTotalDesignWatts / 1000).toFixed(3)} kW`));
-  out.push(line('  Total daily energy', `${(sizing.audit.totalEnergyWh / 1000).toFixed(3)} kWh`));
-  out.push('  (R and C count at running power; I counts at running x surge.)');
+  out.push(line('  Total daily energy consumed', `${(sizing.audit.totalEnergyWh / 1000).toFixed(3)} kWh`));
+  out.push(line('  Design daily energy', `${(sizing.audit.designEnergyWh / 1000).toFixed(3)} kWh (x${settings.energySafetyFactor})`));
+  out.push(`  (R and C count at running x ${settings.safetyFactor}; I counts every motor at running x ${settings.safetyFactor}`);
+  out.push(`   except the biggest starter${sizing.audit.largestSurgeGroup ? ` (${sizing.audit.largestSurgeGroup})` : ''}, which counts at its full surge.)`);
   out.push('');
 
   out.push('--- SYSTEM SIZING ---');
-  out.push(line('  Inverter', `${(sizing.inverter.ratedWatts / 1000).toFixed(1)} kW @ ${sizing.inverter.systemVolts} V (set by ${sizing.inverter.governedBy})`));
-  out.push(line('  Battery bank', `${(sizing.battery.installedWh / 1000).toFixed(1)} kWh — ${sizing.battery.unitCount} x ${settings.batteryUnitVolts} V ${settings.batteryUnitAh} Ah (${sizing.battery.seriesCount}S x ${sizing.battery.parallelStrings}P)`));
+  out.push(line('  Inverter', `${(sizing.inverter.ratedWatts / 1000).toFixed(1)} kW ${sizing.inverter.acPhases === 3 ? 'three-phase' : 'single-phase'}, ${sizing.battery.busVolts.toFixed(0)} V bus (set by ${sizing.inverter.governedBy})`));
+  out.push(line('  Battery bank', `${(sizing.battery.installedWh / 1000).toFixed(1)} kWh (${(sizing.battery.bankNameplateWh / 1000).toFixed(1)} needed) — ${sizing.battery.unitCount} x ${settings.batteryUnitVolts} V ${settings.batteryUnitAh} Ah (${sizing.battery.seriesCount}S x ${sizing.battery.parallelStrings}P)`));
   out.push(line('  PV array', `${(sizing.array.arrayWatts / 1000).toFixed(2)} kWp — ${sizing.array.panelCount} x ${settings.panelWatts} W (${sizing.array.seriesPerString}S x ${sizing.array.parallelStrings}P)`));
   out.push(line('  Charge controller', `${sizing.controller.unitCount} x ${sizing.controller.ratedAmps} A ${sizing.controller.type}`));
   out.push(line('  Surge protection', `${sizing.spd.type}, ${sizing.spd.kA} kA — ${sizing.spd.dcVolts} V DC / ${sizing.spd.acVolts} V AC`));
@@ -90,16 +92,18 @@ export function formatSolarReport(
     out.push(line('      of which used by the loads', num(economics.energy.usefulKwh, 0, ' kWh/yr') + (economics.energy.surplusFraction > 0.01 ? ` (${(economics.energy.surplusFraction * 100).toFixed(0)}% surplus earns nothing)` : '')));
     out.push(line('  (3) Annual O&M (M)', money(economics.om.total)));
     out.push(line('      of which battery replacement', money(economics.om.batteryReplacementAnnualised)));
-    out.push(line('  (4) Annual revenue (AR)', money(economics.annualRevenue)));
+    out.push(line('      of which inverter replacement', money(economics.om.inverterReplacementAnnualised)));
+    out.push(line('  (4) Annual revenue req., C(CRF+m)', `${money(economics.annualRevenue)}  (paper /n form: ${money(economics.annualRevenuePaperForm)})`));
     out.push(line('  (5) Fuel cost (C_F)', money(economics.fuelCost) + (economics.fuelCost === 0 ? '  — zero, solar has no fuel' : '')));
-    out.push(line('  (6) Cost per kWh', `${money(economics.costPerKwh)}/kWh`));
+    out.push(line('  (6) Cost per kWh used', `${money(economics.costPerKwh)}/kWh  (paper form: ${money(economics.costPerKwhPaperForm)}/kWh)`));
     out.push(line('  (7) Annual benefit (B_A)', money(economics.benefit.total)));
     out.push(line('  (8) Payback period', economics.payback.years === null ? `none — ${economics.payback.reason}` : `${economics.payback.years.toFixed(2)} years`));
     out.push(line('  (9) Net present value', money(economics.npv)));
     out.push(line('  (10) Benefit cost ratio', num(economics.bcr, 3)));
     out.push(line('  (11) Internal rate of return', economics.irr === null ? 'no real solution' : `${(economics.irr * 100).toFixed(2)}%`));
     out.push(line('  (12) LCOE', `${money(economics.lcoe.value)}/kWh`));
-    out.push(line('  (13) Discount rate (WACC)', num(economics.discountRate * 100, 2, '%')));
+    out.push(line('  (13) WACC', `${num(economics.wacc * 100, 2, '%')} nominal, ${num(economics.realWacc * 100, 2, '%')} real`));
+    out.push(line('      Discount rate used (real)', num(economics.discountRate * 100, 2, '%')));
     out.push(line('  (14) Simple ROI', num(economics.roi.simple, 1, '%')));
     out.push(line('  (14a) Discounted ROI', num(economics.roi.discounted, 1, '%')));
     out.push(line('  (14b) Annual ROI', num(economics.roi.annual, 1, '%')));
@@ -107,7 +111,7 @@ export function formatSolarReport(
     out.push('  Notes:');
     for (const n of economics.notes) out.push(`    - ${n}`);
     out.push('');
-    out.push(`  System life ${econSettings.lifeYears} yr, battery life ${econSettings.batteryLifeYears} yr,`);
+    out.push(`  System life ${econSettings.lifeYears} yr, battery life ${settings.batteryChemistry === 'lead-acid' ? econSettings.leadAcidBatteryLifeYears : econSettings.batteryLifeYears} yr (${settings.batteryChemistry}), inverter life ${econSettings.inverterLifeYears} yr,`);
     out.push(`  degradation ${(econSettings.degradationRate * 100).toFixed(2)}%/yr, O&M ${(econSettings.omFraction * 100).toFixed(1)}% of capital.`);
     out.push('');
     out.push('  Component prices and exchange rates are user-editable starting points,');

@@ -261,32 +261,50 @@ Each needed a decision; none should be silently absorbed.
 
 6. **Arithmetic slips in the whiteboard photos**, carried forward as
    corrections rather than copied: photo 1 applies a 1.25 safety factor but
-   prints the unmultiplied 7,700 W as the result; photo 3's running-power sum
-   (`1500+3000+7200+4500+1500+750+6300`) is 24,750, not the 61,050 printed,
-   and its final line mixes Wh with W; photo 4 rounds 90.5 batteries up to 92
-   rather than 91. The engine computes these from the inputs, so it simply
-   won't reproduce the slips — worth knowing if you compare outputs to the
-   board side by side.
+   prints the unmultiplied 7,700 W as the result (should be 9,625 W); photo 4
+   prints 108.618 kWh, but its own terms (86.313 + 9.9125 + 12.375) sum to
+   108.600 kWh; photo 5 rounds 120.67 kWh down to 120 and then 94.41 panels
+   *down* to 94. The engine computes these from the inputs, so it simply won't
+   reproduce the slips — worth knowing if you compare outputs to the board
+   side by side. (An earlier draft also listed a "61,050 printed" total and
+   washing-machine wattages of 500 W and 3,000 W on photo 3. Those came from
+   a redrawn copy of the inductive board whose content was wrong; the original
+   photo prints 69,050 Wh and is internally consistent. Photo 4's 92 lead-acid
+   batteries is also correct, not a slip — see the whole-string note below.)
 
-7. **Load class (R / C / I) drives the arithmetic — resolved 2026-09-16.**
-   The first draft guessed the tag was metadata. It is not. Confirmed rule:
-   **resistive and capacitive loads contribute only their running power to
-   the design total; inductive loads contribute running power multiplied by
-   their surge factor.** That is why the whiteboards carry three separate
-   tables and only the inductive one has a surge column.
+7. **Load class (R / C / I) drives the arithmetic — corrected 2026-09-30.**
+   The first draft guessed the tag was metadata. It is not. The rule, read
+   from the ORIGINAL inductive photo:
 
-   This reading is confirmed by the photos' own subtotals: the resistive
-   table sums to exactly 7,700 W (LED 200 + iron 1,500 + heater 3,000 +
-   toaster 1,500 + air fryer 1,500) and the capacitive table to exactly
-   1,480 W (TV 800 + sound 300 + laptops 80 + desktop 150 + decoder 25 +
-   PS5 100 + router 25). Both match to the watt.
+   - **Resistive and capacitive:** running power × 1.25.
+   - **Inductive:** running power × 1.25 for every motor **except the biggest
+     starter**, plus that line's **full surge** (watts × qty × surge factor).
+     The board writes `Total power = (Total running × 1.25) + Maximum Surge
+     Power = [(1500+300+200+1500+1500+1000+525) × 1.25] + 22,500 = 30,656.25 W`,
+     with the 5 × 1.5 kW AC line's 7,500 W running crossed out because its
+     22,500 W surge already contains it.
 
-   The 42.131 kW grand total on photo 4 could **not** be reconciled exactly,
-   because the photos give conflicting wattages for several inductive
-   appliances — washing machine appears as 500 W, 1,500 W and 3,000 W across
-   photos 1-3, freezer as 200 W and 350 W, pump as 750 W and 1,500 W. The
-   rule is confirmed by the R and C subtotals; the I subtotal can't be
-   audited against a moving input.
+   This is the WhatsApp card's shortcut formula, "(running × 1.25) + biggest
+   motor surge", applied per class. The 2026-09-16 build instead counted
+   **every** inductive line at full surge, which gives 47.5 kW for the
+   inductive class alone and 59.0 kW overall.
+
+   **It reconciles exactly.** R = 7,700 × 1.25 = 9,625 W; C = 1,480 × 1.25 =
+   1,850 W; I = 30,656.25 W; grand total 42,131.25 W — the board's 42.131 kW
+   to the watt. The earlier conclusion that it "could not be reconciled" came
+   from the redrawn copy of photo 3 (see discrepancy 6), whose inductive
+   wattages were wrong. `tests/solar/sizing.test.ts` now carries the full
+   20-appliance class example and asserts every one of these figures.
+
+8. **Energy carries the 1.25 buffer too — added 2026-09-30.** Each class's
+   daily energy is multiplied by 1.25 before sizing: (69,050 + 7,930 +
+   9,900) × 1.25 = 108.6 kWh "Grand Total Energy needed". The 2026-09-16
+   build applied the safety factor to power only, so from the load list it
+   sized the battery on 86.88 kWh (96.5 kWh bank, not 120) and the array at
+   76 panels (not 95). It only matched the board because the verification fed
+   108,618 Wh in directly. `energySafetyFactor` (default 1.25) now does this;
+   the economics still earn benefit on the unbuffered 86.88 kWh actually
+   consumed.
 
 ### Stage 0 — Load audit
 
@@ -306,14 +324,19 @@ Totals:
 
 ```
 P_run_total  = SUM(P_run,i)
-E_daily      = SUM(E_i)
-P_design     = [ SUM_R(P_run) + SUM_C(P_run) + SUM_I(P_surge) ] x safetyFactor
+E_daily      = SUM(E_i)                          # consumed; economics use this
+E_design     = E_daily x energySafetyFactor      # 1.25; battery and array use this
+G*           = inductive group with the largest SUM(P_surge)   # the biggest starter
+P_design     = safetyFactor x [ SUM_R(P_run) + SUM_C(P_run) + SUM_I not in G*(P_run) ]
+               + SUM_G*(P_surge)
 ```
 
-`P_design` is the course's "Grand Total Power". **It always counts every
-inductive unit at full surge** — whiteboard photo 3 sizes its 5-unit line as
-`1500 x 5 x 3 = 22,500 W`, so this is a connected-load figure and does not
-depend on `surgeConcurrency`.
+`P_design` is the course's "Grand Total Power" (42.131 kW for the class
+example). The biggest starter enters whole — photo 3 sizes its 5-unit line as
+`1500 x 5 x 3 = 22,500 W` — and every other motor at running power x 1.25.
+Identical rows ("AC1", "AC2": same name ignoring a trailing number, same
+watts, same surge) are grouped before `G*` is chosen, so entry form does not
+change the answer. It does not depend on `surgeConcurrency`.
 
 #### Surge allowance — how much the inverter has to cover
 
@@ -347,6 +370,11 @@ water pump 5–7x (use 6), resistive and capacitive 1x.
 
 ### Stage 1 — Inverter
 
+**Default basis changed 2026-09-30 to `class-total`** — the grand total
+power above, which is now the course's shortcut formula rather than a
+sum of every motor's surge. The `largest-surge` branch below remains as an
+option and as a floor inside the `max()`.
+
 ```
 P_cont      = P_run_total x futureBuffer / inverterEfficiency   # 1.2, 0.9
 surge_excess_i = P_surge,i - P_run,i         # the EXTRA draw at start-up
@@ -373,8 +401,15 @@ controller current when a modest peak load has high daily energy:
 V_driver = MAX(P_inverter, P_array)
 V_driver <= 1.5 kW  -> 12 V
 1.5 - 3 kW          -> 24 V
-> 3 kW              -> 48 V
+3 - 15 kW           -> 48 V
+> 15 kW             -> high-voltage (HV) stack, 200-500 V     # added 2026-09-30
+AC output > 15 kW   -> three-phase, 400 V line-to-line         # added 2026-09-30
 ```
+
+Above 15 kW a single 48 V circuit needs 15,000 / 48 / 0.9 x 1.25 = 434 A,
+and the class example's 50 kW inverter needed 1,447 A — beyond any breaker or
+cable in the tables. The course's own cable board sizes that example on a
+~400 V bank. Both choices are overridable (`systemVoltage`, `acPhases`).
 
 If the requirement exceeds the largest listed single inverter, the engine
 warns that parallel or three-phase units are needed rather than silently
@@ -383,10 +418,18 @@ returning the largest unit as though it were sufficient.
 ### Stage 2 — Battery bank
 
 ```
-E_from_batt   = E_daily x nightFraction x daysAutonomy x lossFactor  # Wh
-E_bank_nameplate = E_from_batt / DoD                                  # Wh
+E_from_batt   = E_design x nightFraction x daysAutonomy x lossFactor  # Wh
+E_bank_nameplate = E_from_batt / DoD                                   # Wh
 N_batteries   = CEIL(E_bank_nameplate / (V_batt x Ah_batt))
 ```
+
+Defaults changed 2026-09-30 to the whiteboard's full-day method
+(`nightFraction = 1`, `lossFactor = 1`); the WhatsApp card's 0.7 / 1.15 is a
+setting. On an HV bank the stack is not fixed at 384 V: it takes the fewest
+parallel strings that keep each string inside 200-500 V, then the fewest
+modules per string — the class example lands on 26S x 2P of 12 V 200 Ah
+(312 V, 124.8 kWh for 120.7 kWh needed) instead of jumping to a second fixed
+76.8 kWh string.
 
 Settings: `DoD` 0.5 lead-acid / tubular, 0.8–0.9 lithium LiFePO4;
 `lossFactor` 1.15 (inverter + wiring); `daysAutonomy` 0.5–1 grid-tied with
@@ -404,9 +447,14 @@ double the units of lithium for the same usable energy.
 ### Stage 3 — PV array
 
 ```
-N_panels = CEIL( E_daily x FoS / (PR x PSH x P_panel) )
+N_panels = CEIL( E_design x FoS / (PR x PSH x P_panel) )
 P_array  = N_panels x P_panel
 ```
+
+On an HV system the same panels are re-strung for the HV inverter's MPPT
+window (`hvControllerMaxPvVolts`, default 800 V): the class example goes from
+24 strings of 4 to 8 strings of 13 (637 V Voc), cutting the PV circuit
+current from 420 A to 140 A.
 
 `PSH` comes from the NASA POWER / offline-table path already specified above.
 `FoS` 1.25 default, `PR` 0.65 default (see discrepancy 1). Presets:
@@ -448,11 +496,17 @@ now feeds both.
 Design currents per segment:
 
 ```
-PV array -> controller   : cable Isc_array x 1.25 ; breaker Isc_array x 1.56
+PV array -> controller   : cable Isc_per_ctrl x 1.25 ; breaker Isc_per_ctrl x 1.56   (per controller)
 Controller -> battery    : I_controller x 1.25          (per controller)
-Battery -> inverter      : P_inv / (V_sys x eta) x 1.25
-Inverter -> AC loads     : P_inv / V_ac x 1.25
+Battery -> inverter      : P_inv / (V_bus x eta) x 1.25
+Inverter -> AC loads     : P_inv / V_ac x 1.25          single-phase
+                           P_inv / (sqrt3 x V_LL) x 1.25  per phase, three-phase
 ```
+
+`Isc_per_ctrl = CEIL(strings / controllers) x Isc_panel`. Until 2026-09-30
+the PV circuit carried the whole array's short-circuit current even when the
+array was split across several controllers. Three-phase volt drop uses
+`sqrt3 x L x I x rho / (V_LL x drop)` in place of the `2 x L` loop.
 
 PV current is set by short-circuit current, **not** by `P / V`: Voc overstates
 the operating voltage and so understates the current.
@@ -510,6 +564,9 @@ against the course's own worked examples:
 
 | Case | Source prints | Engine returns | Note |
 |---|---|---|---|
+| Class example, grand total power (20 appliances) | 42.131 kW | 42.131 kW | Exact — from the load list alone |
+| Class example, inductive / capacitive / resistive | 30,656.25 / 1,850 / 7,700 W | 30,656.25 / 1,850 / 9,625 W | The board forgot the 1.25 on R |
+| Class example, design energy | 108.618 kWh | 108.600 kWh | The board's own terms sum to 108.600 |
 | Battery bank, full-day lithium | 120 kWh | 120.687 kWh | Photo 4; board rounds down |
 | Battery, lead-acid unit count | 92 | 90.515 -> **92** | Photo 4; see the whole-string note below |
 | Battery, night-only | 17.9 kWh | 17.889 kWh | WhatsApp card; matches |
@@ -642,8 +699,13 @@ where
 M_repl = C_BAT x (CEIL(n / L_batt) - 1) / n
 ```
 
-`L_batt` = battery life in years (5–7 lead-acid, 8–12 lithium), `n` = system
-life. Labour is annual-salary based rather than the paper's `8760 x CF x MP_n
+`L_batt` = battery life in years, `n` = system life. **Revised
+2026-09-30:** lead-acid has its own default life of 3 years (course slide 208:
+200-1,000 cycles, i.e. 1-3 years of daily cycling at 50% DoD; lithium stays at
+10), inverters are replaced too (default 10 years; slide 245), and
+replacements enter M as an equivalent annual cost — present value x CRF —
+rather than an undiscounted spread, so NPV/BCR/IRR agree with the
+year-indexed LCOE. Labour is annual-salary based rather than the paper's `8760 x CF x MP_n
 x W_r` hours-worked form — a domestic PV system has no operating crew, just
 periodic cleaning and inspection, so an annual figure is the honest shape.
 For a household install `MP_n x W_r` may legitimately be zero.
@@ -656,11 +718,17 @@ should be offered as an advanced toggle rather than the default.
 ### (4) Annual revenue from sale of electricity
 
 ```
-AR = (C / n) x [ 1 + m x ( ((1+I)^n - 1) / (I (1+I)^n) ) ]
+Paper:      AR = (C / n) x [ 1 + m x ( ((1+I)^n - 1) / (I (1+I)^n) ) ]
+Corrected:  AR = C x (CRF + m),   CRF = I(1+I)^n / ((1+I)^n - 1)      # 2026-09-30
 ```
 
-Unchanged in form. `m` = annual O&M as a fraction of initial investment,
-`I` = real rate of return, `n` = plant life in years.
+The paper's form present-values the O&M and then divides the lifetime cost by
+`n`, which ignores interest on the capital and understates the annual amount
+by `n x CRF` (2.35x at 10% over 20 years). The corrected form is the annual
+amount that exactly recovers capital plus O&M. The paper's form is kept as
+`computeAnnualRevenuePaperForm` so Tables 17-18 still reproduce. `m` = annual
+O&M as a fraction of initial investment, `I` = real rate of return, `n` =
+plant life in years.
 
 Define the annuity factor once and reuse it throughout — it appears in
 (4), (6), (9), (10) and (11):
@@ -691,8 +759,15 @@ in the benefit term (7), not here.
 ### (6) Cost per kWh generated
 
 ```
-C_pkW = ( C / (N x n) ) x ( 1 / (P_R x capacityFactor) ) x [ 1 + m x A(I, n) ]
+Paper:      C_pkW  = ( C / (N x n) ) x ( 1 / (P_R x capacityFactor) ) x [ 1 + m x A(I, n) ]
+Corrected:  C_pkWh = C x (CRF + m) / E_useful                             # 2026-09-30
 ```
+
+The paper's form inherits the divide-by-n of (4) and divides by gross output,
+ignoring the losses in (2). For the class example it showed ₦90/kWh beside a
+₦363/kWh LCOE. The corrected form is the cost of a kWh the loads actually use;
+with no degradation and no replacements it equals LCOE exactly (asserted in
+the tests), and pricing benefit at it gives BCR = 1 exactly.
 
 `N` = annual operating hours, `n` = life in years, `P_R` = installed capacity.
 `N x P_R x capacityFactor` is annual kWh, so the result carries units of
@@ -787,7 +862,16 @@ d = (W x R_e) / V + (X x R_d) / V x (1 - T)
 
 `W` = market value of equity, `X` = market value of debt, `V = W + X`,
 `R_e` = cost of equity, `R_d` = cost of debt, `T` = tax rate. Labels corrected
-per the notation warning above.
+per the notation warning above. **With Table 13's own inputs the WACC is
+0.30 x 29% + 0.70 x 24% x (1 - 0.32) = 20.1%, not the 17% printed.**
+
+**One discount rate — 2026-09-30.** The first build discounted NPV, BCR, IRR
+and payback at `I` (10%) but LCOE at the WACC (default 17%, which was the
+paper's WACC mislabelled as a cost of equity). That made LCOE ₦363/kWh against
+₦270/kWh at 10% for the class example. Now every indicator uses one rate:
+`discountBasis = 'real-rate'` (default, `I`) or `'wacc'`, which converts the
+nominal WACC to real with the Fisher relation using `inflationRate` (default
+15.39%, NBS August 2026). The default cost of equity is now the paper's 29%.
 
 Table 13's parameters are a reasonable Nigerian default set to seed the UI —
 70% debt / 30% equity, 24% nominal cost of debt, 29% nominal return on equity,
@@ -843,8 +927,19 @@ each with its intermediate terms exposed for display.
 Run before the solar terms were wired in: the unmodified equations were fed
 the paper's own biomass numbers and checked against its published tables.
 
-**Equations (9) and (10) reproduce the paper.** With C = $270,000,000, n = 20,
-I = 0.10 and the O&M fraction m = 24.51% implied by the paper's own figures:
+**Corrected 2026-09-30.** Use the paper's own inputs rather than a
+back-solved `m`: C = Table 16's "Total Cost" **$395,550,000** and
+m = Table 14's labour 10% + repair and maintenance 3% = **13%**. Then the
+paper's NPV of O&M ($437,751,230), accumulated cost, BCR, NPV, annual revenue
+($41,666,511, paper form of eq. 4) **and IRR (17.55%)** all reproduce. Only
+Table 18's 10.14-year payback does not: eq. (8), reading "IC" as I × C, gives
+8.30 years. The table below is the original 2026-09-16 check, kept for the
+record; it used C = $270M with m back-solved to 24.51%, which matches the
+total-cost row but splits it wrongly between capital and O&M — that is why it
+got 20.87% for the IRR.
+
+With C = $270,000,000, n = 20, I = 0.10 and the O&M fraction m = 24.51%
+implied by the paper's own figures:
 
 | Quantity | Paper prints | Computed | Verdict |
 |---|---|---|---|
@@ -873,10 +968,12 @@ Treat Table 16 as the weakest of the three — its printed BCR of 0.365 sits
 beside a "Net Present Value of the benefit" row that appears twice with
 different values. Lean on 17 and 18.
 
-Practical conclusion: **(1)–(7), (9), (10), (12) and (13) rest on a verified
-base; (8) and (11) follow the stated equations and deliberately diverge from
-the paper's printed figures.** Worth stating in any write-up citing this
-source.
+Practical conclusion (revised 2026-09-30): **(9), (10) and (11) reproduce the
+paper exactly with its own C and m; (8) gives 8.30 years against the 10.14
+printed.** Separately, (4) and (6) are corrected to the capital recovery
+factor, (12)'s exponent and double-summed denominator are corrected, and
+(13)'s nomenclature swaps `R_e`/`R_d` — with Table 13's own inputs the WACC is
+20.1%, not the 17% printed.
 
 ### Prerequisite for this section
 
@@ -1114,3 +1211,38 @@ Still open:
   with the paper's "required selling price" framing as the alternative. Say if
   you want that flipped.
 - **Real WhatsApp number and Supabase project** — Phase 3 is blocked on both.
+
+
+## Course-alignment pass — 2026-09-30
+
+A review against the original whiteboard photos, the 318-slide training deck
+and the v4 lecture notes found the calculator well engineered but not
+reproducing the lecturer's own class example: from the 20-appliance load list
+it returned 59.0 kW grand total power (board: 42.131 kW), 86.88 kWh sizing
+energy (board: 108.6 kWh), a 96.5 kWh lithium bank (board: 120 kWh) and 76
+panels (board: 94, correctly 95). Fixed:
+
+| # | Defect | Fix |
+|---|---|---|
+| 1 | Inductive total counted every motor at full surge | Board rule: running x 1.25 + biggest starter's full surge (discrepancy 7) |
+| 2 | Safety factor applied to power only | `energySafetyFactor` 1.25 on daily energy for sizing (discrepancy 8) |
+| 3 | Battery defaults from the WhatsApp card | Whiteboard full-day defaults; card values remain settings |
+| 4 | No bus above 48 V — 1,447 A for the class example | HV stack (200-500 V) above 15 kW, three-phase AC above 15 kW, both overridable |
+| 5 | PV circuit sized for the whole array when split across controllers | Per-controller strings x Isc |
+| 6 | LCOE at WACC 17%, everything else at 10% | One discount rate; WACC converted to real (Fisher) when used |
+| 7 | Eqs (4) and (6) divided by n | Capital recovery factor; paper forms kept for comparison |
+| 8 | Lead-acid given a 10-year life | 3-year default (slide 208); inverter replacement added |
+| 9 | Grid tariff ₦225/kWh, diesel ₦1,900/L | ₦209.50/kWh (NERC Band A, Ikeja/Eko), ₦1,832/L (28 Sep 2026) |
+
+Also: the paper check now uses the paper's own C and m (see "Verification
+against the paper"), the UI gained a "Load the course example" button, and
+the storage key moved to `creek-solar-v2` so saved v1 settings cannot
+silently override the corrected defaults (the load list migrates). The class
+example now sizes to a 50 kW three-phase inverter, a 124.8 kWh HV bank at
+312 V, 95 x 550 W panels in 8 strings of 13 and one 250 A MPPT, with no
+warnings. The test suite grew from 70 to 84 tests.
+
+Not changed, but worth knowing: slide 192 gives a battery capacity loss of
+0.6% per °C above 25 °C, which the engine does not model; and slide 24 puts
+Nigerian sunshine at 3.15 h (coast) to 9 h (north), so the 4 h default is
+conservative outside the coastal belt.

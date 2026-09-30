@@ -4,9 +4,12 @@
 // field on SizingSettings — nothing is inlined as a magic number.
 //
 // Verified against the course's own worked examples; see the verification
-// table in the plan. Three outputs deliberately differ from the whiteboard
-// (lead-acid battery count and both panel counts) because the board rounds
-// intermediates before dividing. Do not "fix" those to match the photos.
+// table in the plan. The class example on the whiteboards (20 appliances)
+// reproduces the board's 42.131 kW grand total power exactly and its
+// 108.6 kWh design energy. Two outputs deliberately differ from the photos —
+// both panel counts — because the board rounds intermediates (120.67 kWh ->
+// 120 kWh, then 94.41 -> 94 panels, rounding DOWN). Do not "fix" those to
+// match the photos.
 
 import { type LoadClass, defaultSurge } from './catalog.ts';
 
@@ -28,12 +31,24 @@ export interface LoadLine {
 
 export type SurgeConcurrency = 'single' | 'all';
 export type InverterBasis = 'largest-surge' | 'class-total';
+/** Battery bus voltage. 'auto' picks from the system size; 384 V is a high-voltage (HV) bank. */
+export type SystemVoltageSetting = 'auto' | '12' | '24' | '48' | '384';
+export type SystemVolts = 12 | 24 | 48 | 384;
+/** AC output phases. 'auto' goes three-phase above THREE_PHASE_ABOVE_W. */
+export type AcPhasesSetting = 'auto' | '1' | '3';
 export type ArrayPreset = 'whiteboard' | 'whatsapp' | 'leonics';
 export type BatteryChemistry = 'lead-acid' | 'lithium';
 
 export interface SizingSettings {
   /** Future-buffer multiplier on the design load total. Course: 1.25. */
   safetyFactor: number;
+  /**
+   * Future-buffer multiplier on DAILY ENERGY for sizing the battery and array.
+   * Course: 1.25 — the boards multiply each class's energy by 1.25
+   * (69,050 + 7,930 + 9,900 = 86,880 Wh -> 108.6 kWh "Grand Total Energy
+   * needed"). Economics still earns benefit on the unbuffered consumption.
+   */
+  energySafetyFactor: number;
   /** Extra buffer applied to the inverter continuous rating. Card: 1.2. */
   futureBuffer: number;
   /** Inverter conversion efficiency. Card: 85-95%. */
@@ -55,12 +70,18 @@ export interface SizingSettings {
    * Which figure sizes the inverter.
    * 'largest-surge' (default): continuous load plus the single largest motor
    *   surge — one motor starts at a time, which is what actually happens.
-   * 'class-total': the course's class-based grand total, which sums EVERY
-   *   inductive load's surge. That is the right figure for the load audit
-   *   headline, but using it to pick an inverter assumes every motor in the
-   *   building starts simultaneously and will oversize badly.
+   * 'class-total' (default, the course's method): the R/C/I grand total —
+   *   running power x safety factor plus the full surge of the single
+   *   biggest-starting appliance line. This is the card's shortcut formula
+   *   "(running x 1.25) + biggest motor surge", applied per class.
    */
   inverterBasis: InverterBasis;
+  /** Battery bus voltage. 'auto' = 12/24/48 V up to 15 kW, 384 V HV above. */
+  systemVoltage: SystemVoltageSetting;
+  /** AC output: single or three phase. 'auto' = three-phase above 15 kW. */
+  acPhases: AcPhasesSetting;
+  /** Line-to-line voltage for three-phase AC. Nigeria: 400-415 V. */
+  acLineVolts: number;
 
   /** Fraction of daily energy drawn from the battery. 1.0 = full-day autonomy. */
   nightFraction: number;
@@ -90,8 +111,10 @@ export interface SizingSettings {
   /** Short-circuit amps of one panel, for PWM and breaker sizing. */
   panelIsc: number;
 
-  /** Max PV input volts of the chosen controller. */
+  /** Max PV input volts of the chosen controller (12/24/48 V systems). */
   controllerMaxPvVolts: number;
+  /** Max PV input volts of a high-voltage hybrid inverter's MPPT. */
+  hvControllerMaxPvVolts: number;
   /** Fraction of controller max PV volts a string may reach. Card: 20% margin. */
   stringVoltageMargin: number;
 
@@ -110,13 +133,19 @@ export interface SizingSettings {
 
 export const DEFAULT_SETTINGS: SizingSettings = {
   safetyFactor: 1.25,
+  energySafetyFactor: 1.25,
   futureBuffer: 1.2,
   inverterEfficiency: 0.9,
   surgeConcurrency: 'single',
-  inverterBasis: 'largest-surge',
+  inverterBasis: 'class-total',
+  systemVoltage: 'auto',
+  acPhases: 'auto',
+  acLineVolts: 400,
 
-  nightFraction: 0.7,
-  lossFactor: 1.15,
+  // Whiteboard photo 4: full-day autonomy, energy / DoD. The WhatsApp card's
+  // night-only method is 0.7 / 1.15 — both are one formula, see the plan.
+  nightFraction: 1,
+  lossFactor: 1,
   daysAutonomy: 1,
   batteryChemistry: 'lithium',
   depthOfDischarge: 0.9,
@@ -135,6 +164,7 @@ export const DEFAULT_SETTINGS: SizingSettings = {
   panelIsc: 14,
 
   controllerMaxPvVolts: 250,
+  hvControllerMaxPvVolts: 800,
   stringVoltageMargin: 0.8,
 
   dcDropLimit: 0.03,
@@ -149,7 +179,25 @@ export const DEFAULT_SETTINGS: SizingSettings = {
 // Standard sizes — every result rounds UP to one of these
 // ---------------------------------------------------------------------------
 
-export const INVERTER_SIZES_W = [1000, 1500, 2000, 3000, 3500, 5000, 7500, 10000, 15000, 20000, 30000, 50000];
+export const INVERTER_SIZES_W = [1000, 1500, 2000, 3000, 3500, 5000, 7500, 10000, 15000, 20000, 30000, 40000, 50000, 60000];
+
+/**
+ * Above this rating a single 48 V bus stops being buildable as one circuit
+ * (15 kW / 48 V / 0.9 x 1.25 = 434 A), so 'auto' moves to a high-voltage bank
+ * and three-phase output. The course's own cable board sizes its 42 kW
+ * example on a ~400 V battery bank.
+ */
+export const HIGH_VOLTAGE_ABOVE_W = 15000;
+export const THREE_PHASE_ABOVE_W = 15000;
+/** Nominal label for a high-voltage bank; 384 V divides by 12, 24 and 48 V units. */
+export const HV_BUS_VOLTS = 384;
+/**
+ * A high-voltage bank is not fixed at 384 V: the stack is built from as many
+ * modules in series as the inverter's battery window allows, so the installed
+ * capacity can track the requirement instead of jumping in 76.8 kWh strings.
+ */
+export const HV_BUS_MIN_VOLTS = 200;
+export const HV_BUS_MAX_VOLTS = 500;
 export const CONTROLLER_SIZES_A = [10, 20, 30, 40, 60, 80, 100, 125, 150, 200, 250];
 export const CABLE_SIZES_MM2 = [1.5, 2.5, 4, 6, 10, 16, 25, 35, 50, 70, 95, 120, 150, 185, 240];
 export const BREAKER_SIZES_A = [10, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125, 160, 200, 250, 315, 400, 500, 630];
@@ -199,18 +247,31 @@ export interface LoadAudit {
   /** Sum of running watts across every class, no surge. */
   totalRunningWatts: number;
   /**
-   * The course's "Grand Total Power": R and C at running power, I at
-   * running x qty x surge, then the safety factor.
+   * The course's "Grand Total Power" (whiteboard photos 1-4):
    *
-   * This deliberately does NOT depend on `surgeConcurrency`. Whiteboard photo
-   * 3 sizes its 5-unit line as 1500 x 5 x 3 = 22,500 W — every unit at full
-   * surge — so the class total is a connected-load figure, not a
-   * one-motor-at-a-time figure. Keeping the two separate is what stops the
-   * answer changing depending on whether a user typed "AC x2" as one row or
-   * two.
+   *   R, C:  safetyFactor x running power
+   *   I:     safetyFactor x running power of every inductive line EXCEPT the
+   *          biggest starter  +  that line's full surge (watts x qty x surge)
+   *
+   * The original inductive photo: [(1500+300+200+1500+1500+1000+525) x 1.25]
+   * + 22,500 = 30,656.25 W, the 5 x 1.5 kW AC line being the biggest starter
+   * (its 7,500 W running is crossed out on the board because its surge
+   * already contains it). With R = 9,625 W and C = 1,850 W this gives the
+   * board's 42.131 kW exactly.
+   *
+   * It does NOT depend on `surgeConcurrency`. Identical rows ("AC1", "AC2")
+   * are grouped before the biggest starter is chosen, so typing "AC x2" as
+   * one row or two gives the same answer.
    */
   grandTotalDesignWatts: number;
+  /** Actual daily consumption, Wh — what the economics earn benefit on. */
   totalEnergyWh: number;
+  /** Daily energy for SIZING: totalEnergyWh x energySafetyFactor. */
+  designEnergyWh: number;
+  /** The appliance group whose full surge enters the inductive class total. */
+  largestSurgeGroup: string | null;
+  /** That group's full surge power, W (watts x qty x surge). */
+  largestGroupSurgeWatts: number;
   /**
    * Surge allowance added to the inverter's continuous load — the EXTRA draw
    * above running power, not the full surge.
@@ -231,6 +292,7 @@ export function auditLoads(lines: LoadLine[], settings: SizingSettings): LoadAud
     inductive: { loadClass: 'inductive', runningWatts: 0, designWatts: 0, energyWh: 0, lineCount: 0 },
   };
 
+  const sf = settings.safetyFactor;
   const detailed = lines.map((line) => {
     const inductive = line.loadClass === 'inductive';
     const surge = inductive ? Math.max(1, line.surge) : 1;
@@ -238,8 +300,6 @@ export function auditLoads(lines: LoadLine[], settings: SizingSettings): LoadAud
     const runningWatts = line.watts * line.qty;
     // Full inrush draw of the whole line, every unit starting.
     const surgeWatts = line.watts * surge * line.qty;
-    // R/C/I rule: only inductive loads carry surge into the design total.
-    const designWatts = inductive ? surgeWatts : runningWatts;
     const energyWh = runningWatts * line.hours;
 
     // Excess above running — what the inverter must supply on top of the
@@ -247,14 +307,41 @@ export function auditLoads(lines: LoadLine[], settings: SizingSettings): LoadAud
     const surgeExcessPerUnit = inductive ? line.watts * (surge - 1) : 0;
     const surgeExcessAll = surgeExcessPerUnit * line.qty;
 
-    const bucket = byClass[line.loadClass];
-    bucket.runningWatts += runningWatts;
-    bucket.designWatts += designWatts;
-    bucket.energyWh += energyWh;
-    bucket.lineCount += 1;
-
-    return { ...line, runningWatts, designWatts, energyWh, surgeWatts, surgeExcessPerUnit, surgeExcessAll };
+    // designWatts is filled in below, once the biggest starter is known.
+    return { ...line, runningWatts, designWatts: 0, energyWh, surgeWatts, surgeExcessPerUnit, surgeExcessAll };
   });
+
+  // Group identical inductive appliances (same name ignoring a trailing
+  // number, same watts, same surge) so "AC1" + "AC2" behaves like "AC x2".
+  const groupKey = (l: LoadLine) =>
+    `${l.name.toLowerCase().trim().replace(/[\s#_.-]*\(?\d+\)?$/, '')}|${l.watts}|${Math.max(1, l.surge)}`;
+  const groupSurge = new Map<string, number>();
+  for (const l of detailed) {
+    if (l.loadClass !== 'inductive') continue;
+    const k = groupKey(l);
+    groupSurge.set(k, (groupSurge.get(k) ?? 0) + l.surgeWatts);
+  }
+  let largestKey: string | null = null;
+  let largestGroupSurgeWatts = 0;
+  for (const [k, w] of groupSurge) {
+    if (w > largestGroupSurgeWatts) { largestKey = k; largestGroupSurgeWatts = w; }
+  }
+
+  for (const l of detailed) {
+    const inBiggestStarter = l.loadClass === 'inductive' && largestKey !== null && groupKey(l) === largestKey;
+    // The biggest starter enters at full surge (it already contains its own
+    // running power, which is why the board crosses that running figure out);
+    // everything else enters at running power x safety factor.
+    l.designWatts = inBiggestStarter ? l.surgeWatts : l.runningWatts * sf;
+    const bucket = byClass[l.loadClass];
+    bucket.runningWatts += l.runningWatts;
+    bucket.designWatts += l.designWatts;
+    bucket.energyWh += l.energyWh;
+    bucket.lineCount += 1;
+  }
+  const largestSurgeGroup = largestKey === null
+    ? null
+    : detailed.find((l) => l.loadClass === 'inductive' && groupKey(l) === largestKey)?.name ?? null;
 
   // The surge allowance is computed ACROSS the whole list, not within a line,
   // so splitting "2 x AC" into two rows gives the same answer as one row.
@@ -272,14 +359,17 @@ export function auditLoads(lines: LoadLine[], settings: SizingSettings): LoadAud
   }
 
   const totalRunningWatts = detailed.reduce((s, l) => s + l.runningWatts, 0);
-  const rawDesign = detailed.reduce((s, l) => s + l.designWatts, 0);
+  const totalEnergyWh = detailed.reduce((s, l) => s + l.energyWh, 0);
 
   return {
     lines: detailed,
     byClass,
     totalRunningWatts,
-    grandTotalDesignWatts: rawDesign * settings.safetyFactor,
-    totalEnergyWh: detailed.reduce((s, l) => s + l.energyWh, 0),
+    grandTotalDesignWatts: detailed.reduce((s, l) => s + l.designWatts, 0),
+    totalEnergyWh,
+    designEnergyWh: totalEnergyWh * settings.energySafetyFactor,
+    largestSurgeGroup,
+    largestGroupSurgeWatts,
     surgeAllowanceWatts,
     largestSurgeLine,
   };
@@ -299,7 +389,9 @@ export interface InverterResult {
   governedBy: 'continuous' | 'surge' | 'class-total';
   requiredWatts: number;
   ratedWatts: number;
-  systemVolts: 12 | 24 | 48;
+  systemVolts: SystemVolts;
+  /** AC output phases, resolved from the setting. */
+  acPhases: 1 | 3;
   /** True when the requirement exceeds the largest standard single unit. */
   exceedsStandardSizes: boolean;
 }
@@ -328,7 +420,16 @@ export function sizeInverter(audit: LoadAudit, settings: SizingSettings, arrayWa
   const ratedWatts = roundUpTo(winner.value, INVERTER_SIZES_W);
 
   const voltageDriver = Math.max(ratedWatts, arrayWatts);
-  const systemVolts: 12 | 24 | 48 = voltageDriver <= 1500 ? 12 : voltageDriver <= 3000 ? 24 : 48;
+  const autoVolts: SystemVolts =
+    voltageDriver <= 1500 ? 12 : voltageDriver <= 3000 ? 24 : voltageDriver <= HIGH_VOLTAGE_ABOVE_W ? 48 : HV_BUS_VOLTS;
+  const chosen = Number(settings.systemVoltage);
+  const systemVolts: SystemVolts = ([12, 24, 48, HV_BUS_VOLTS] as number[]).includes(chosen)
+    ? (chosen as SystemVolts)
+    : autoVolts;
+  const phaseSetting = Number(settings.acPhases);
+  const acPhases: 1 | 3 = phaseSetting === 1 || phaseSetting === 3
+    ? phaseSetting
+    : ratedWatts > THREE_PHASE_ABOVE_W ? 3 : 1;
 
   return {
     continuousWatts,
@@ -338,6 +439,7 @@ export function sizeInverter(audit: LoadAudit, settings: SizingSettings, arrayWa
     requiredWatts: winner.value,
     ratedWatts,
     systemVolts,
+    acPhases,
     exceedsStandardSizes: winner.value > INVERTER_SIZES_W[INVERTER_SIZES_W.length - 1] + 1e-9,
   };
 }
@@ -355,17 +457,31 @@ export interface BatteryResult {
   /** Units in series to reach the system voltage, and parallel strings. */
   seriesCount: number;
   parallelStrings: number;
+  /** Actual bus voltage: the system voltage, or the HV stack's series voltage. */
+  busVolts: number;
 }
 
 export function sizeBattery(audit: LoadAudit, settings: SizingSettings, systemVolts: number): BatteryResult {
+  // Sized on the buffered design energy, as the course does (108.6 kWh).
   const energyFromBatteryWh =
-    audit.totalEnergyWh * settings.nightFraction * settings.daysAutonomy * settings.lossFactor;
+    audit.designEnergyWh * settings.nightFraction * settings.daysAutonomy * settings.lossFactor;
   const bankNameplateWh = energyFromBatteryWh / settings.depthOfDischarge;
   const unitWh = settings.batteryUnitVolts * settings.batteryUnitAh;
   const unitCount = Math.max(1, Math.ceil(bankNameplateWh / unitWh));
 
-  const seriesCount = Math.max(1, Math.round(systemVolts / settings.batteryUnitVolts));
-  const parallelStrings = Math.max(1, Math.ceil(unitCount / seriesCount));
+  let seriesCount: number;
+  let parallelStrings: number;
+  if (systemVolts === HV_BUS_VOLTS) {
+    // HV stack: fewest parallel strings that keep each string inside the
+    // inverter's battery window, then the fewest modules per string.
+    const maxSeries = Math.max(1, Math.floor(HV_BUS_MAX_VOLTS / settings.batteryUnitVolts));
+    const minSeries = Math.max(1, Math.ceil(HV_BUS_MIN_VOLTS / settings.batteryUnitVolts));
+    parallelStrings = Math.max(1, Math.ceil(unitCount / maxSeries));
+    seriesCount = Math.min(maxSeries, Math.max(minSeries, Math.ceil(unitCount / parallelStrings)));
+  } else {
+    seriesCount = Math.max(1, Math.round(systemVolts / settings.batteryUnitVolts));
+    parallelStrings = Math.max(1, Math.ceil(unitCount / seriesCount));
+  }
 
   return {
     energyFromBatteryWh,
@@ -375,6 +491,7 @@ export function sizeBattery(audit: LoadAudit, settings: SizingSettings, systemVo
     installedWh: seriesCount * parallelStrings * unitWh,
     seriesCount,
     parallelStrings,
+    busVolts: seriesCount * settings.batteryUnitVolts,
   };
 }
 
@@ -395,17 +512,24 @@ export interface ArrayResult {
   stringVocOk: boolean;
 }
 
-export function sizeArray(audit: LoadAudit, settings: SizingSettings): ArrayResult {
+export function sizeArray(
+  audit: LoadAudit,
+  settings: SizingSettings,
+  maxPvVolts: number = settings.controllerMaxPvVolts
+): ArrayResult {
   // All three source methods are the same formula with different constants;
   // see discrepancy 1 in the plan.
   const effectiveFoS = settings.arrayPreset === 'leonics' ? 1.3 : settings.arrayFoS;
   const effectivePR = settings.arrayPreset === 'whatsapp' ? 1 : settings.performanceRatio;
 
   const denominator = effectivePR * settings.peakSunHours * settings.panelWatts;
-  const exactPanelCount = denominator > 0 ? (audit.totalEnergyWh * effectiveFoS) / denominator : 0;
+  // Board: kWh of battery x DoD x FoS / (PR x PSH x W). kWh x DoD is the
+  // buffered design energy, so it is used directly without the board's
+  // intermediate rounding.
+  const exactPanelCount = denominator > 0 ? (audit.designEnergyWh * effectiveFoS) / denominator : 0;
   const panelCount = Math.max(1, Math.ceil(exactPanelCount));
 
-  const stringVocLimit = settings.controllerMaxPvVolts * settings.stringVoltageMargin;
+  const stringVocLimit = maxPvVolts * settings.stringVoltageMargin;
   const maxSeries = Math.max(1, Math.floor(stringVocLimit / settings.panelVoc));
   const seriesPerString = Math.min(panelCount, maxSeries);
   const parallelStrings = Math.ceil(panelCount / seriesPerString);
@@ -442,10 +566,12 @@ export interface ControllerResult {
    */
   unitCount: number;
   arrayIsc: number;
+  /** Strings landing on each controller when the array is split. */
+  stringsPerController: number;
 }
 
 export function sizeController(array: ArrayResult, settings: SizingSettings, systemVolts: number): ControllerResult {
-  const useMppt = array.arrayWatts > 1000 || systemVolts === 48;
+  const useMppt = array.arrayWatts > 1000 || systemVolts >= 48;
   const arrayIsc = array.parallelStrings * settings.panelIsc;
 
   const exactAmps = useMppt
@@ -457,10 +583,11 @@ export function sizeController(array: ArrayResult, settings: SizingSettings, sys
   const ratedAmps = roundUpTo(exactAmps / unitCount, CONTROLLER_SIZES_A);
 
   const base = useMppt
-    ? `Array is ${array.arrayWatts >= 1000 ? 'over 1 kW' : 'on a 48 V bank'} — MPPT is 95-98% efficient against 70-75% for PWM.`
+    ? `Array is ${array.arrayWatts >= 1000 ? 'over 1 kW' : `on a ${systemVolts} V bank`} — MPPT is 95-98% efficient against 70-75% for PWM.`
     : 'Small array on a low-voltage bank — PWM is adequate and cheaper.';
 
   return {
+    stringsPerController: Math.ceil(array.parallelStrings / unitCount),
     type: useMppt ? 'MPPT' : 'PWM',
     reason:
       unitCount > 1
@@ -519,6 +646,8 @@ interface CircuitInput {
   designAmps: number;
   /** Breaker requirement — usually the same, but 1.56x for a PV array. */
   breakerAmps: number;
+  /** Volt-drop path length multiplier: 2 for a DC or single-phase loop, sqrt3 for balanced three-phase. */
+  loopFactor: number;
   volts: number;
   lengthM: number;
   dropLimit: number;
@@ -529,30 +658,40 @@ export function sizeCircuits(
   array: ArrayResult,
   controller: ControllerResult,
   inverter: InverterResult,
-  settings: SizingSettings
+  settings: SizingSettings,
+  busVolts: number = inverter.systemVolts
 ): { cables: CableSegment[]; breakers: BreakerSpec[]; warnings: string[] } {
-  const v = inverter.systemVolts;
+  const v = busVolts;
   const L = settings.runLengths;
-  const arrayIsc = controller.arrayIsc;
+  // Each controller only sees the strings wired to it, so the PV circuit is
+  // sized per controller — not for the whole array's short-circuit current.
+  const pvIsc = controller.stringsPerController * settings.panelIsc;
+  const threePhase = inverter.acPhases === 3;
+  // Per-phase current: P / V single-phase, P / (sqrt3 x V_LL) three-phase.
+  const acAmps = threePhase
+    ? inverter.ratedWatts / (Math.sqrt(3) * settings.acLineVolts)
+    : inverter.ratedWatts / settings.acVolts;
 
   const circuits: CircuitInput[] = [
     {
-      name: 'PV array → controller',
+      name: controller.unitCount > 1 ? 'PV array → controller (each)' : 'PV array → controller',
       kind: 'DC',
       // PV current is set by short-circuit current, NOT by P/V. Voc overstates
       // the operating voltage and so understates the current.
-      designAmps: arrayIsc * 1.25,
-      breakerAmps: arrayIsc * 1.56, // 1.25 irradiance x 1.25 safety
+      designAmps: pvIsc * 1.25,
+      breakerAmps: pvIsc * 1.56, // 1.25 irradiance x 1.25 safety
+      loopFactor: 2,
       volts: Math.max(array.stringVoc, v),
       lengthM: L.pvToController,
       dropLimit: settings.dcDropLimit,
-      note: 'Breaker voltage rating must exceed the maximum string Voc — use a 500 V or 1000 V DC device, 2-pole or one per polarity.',
+      note: `Breaker voltage rating must exceed the maximum string Voc — use a 500 V or 1000 V DC device, 2-pole or one per polarity.${controller.unitCount > 1 ? ` One per controller — ${controller.unitCount} needed, ${controller.stringsPerController} string${controller.stringsPerController > 1 ? 's' : ''} each.` : ''}`,
     },
     {
       name: 'Controller → battery (each)',
       kind: 'DC',
       designAmps: controller.ratedAmps * 1.25,
       breakerAmps: controller.ratedAmps * 1.25,
+      loopFactor: 2,
       volts: v,
       lengthM: L.controllerToBattery,
       dropLimit: settings.dcDropLimit,
@@ -563,20 +702,25 @@ export function sizeCircuits(
       kind: 'DC',
       designAmps: (inverter.ratedWatts / (v * settings.inverterEfficiency)) * 1.25,
       breakerAmps: (inverter.ratedWatts / (v * settings.inverterEfficiency)) * 1.25,
+      loopFactor: 2,
       volts: v,
       lengthM: L.batteryToInverter,
       dropLimit: settings.dcDropLimit,
       note: 'The largest breaker in the system. Use a DC-rated MCCB or Class T fuse — an AC breaker will arc and weld on DC.',
     },
     {
-      name: 'Inverter → AC loads',
+      name: threePhase ? 'Inverter → AC loads (per phase)' : 'Inverter → AC loads',
       kind: 'AC',
-      designAmps: (inverter.ratedWatts / settings.acVolts) * 1.25,
-      breakerAmps: (inverter.ratedWatts / settings.acVolts) * 1.25,
-      volts: settings.acVolts,
+      designAmps: acAmps * 1.25,
+      breakerAmps: acAmps * 1.25,
+      // Balanced three-phase volt drop: sqrt3 x L x I x rho, against V_LL.
+      loopFactor: threePhase ? Math.sqrt(3) : 2,
+      volts: threePhase ? settings.acLineVolts : settings.acVolts,
       lengthM: L.inverterToLoads,
       dropLimit: settings.acDropLimit,
-      note: 'Standard AC MCB, plus a 30 mA RCD/RCBO for shock protection.',
+      note: threePhase
+        ? `Three-phase ${settings.acLineVolts} V output — use a 4-pole MCB/MCCB, plus a 30 mA RCD/RCBO for shock protection.`
+        : 'Standard AC MCB, plus a 30 mA RCD/RCBO for shock protection.',
     },
   ];
 
@@ -586,7 +730,7 @@ export function sizeCircuits(
   const maxBreaker = BREAKER_SIZES_A[BREAKER_SIZES_A.length - 1];
 
   for (const c of circuits) {
-    const voltDropMm2 = (2 * c.lengthM * c.designAmps * COPPER_RESISTIVITY) / (c.volts * c.dropLimit);
+    const voltDropMm2 = (c.loopFactor * c.lengthM * c.designAmps * COPPER_RESISTIVITY) / (c.volts * c.dropLimit);
     const ampacityMm2Value = ampacityMm2(c.designAmps);
 
     const breakerRated = roundUpTo(c.breakerAmps, BREAKER_SIZES_A);
@@ -652,11 +796,12 @@ export interface SpdResult {
   note: string;
 }
 
-export function sizeSpd(array: ArrayResult, settings: SizingSettings): SpdResult {
+export function sizeSpd(array: ArrayResult, settings: SizingSettings, acPhases: 1 | 3 = 1): SpdResult {
   const dcVolts = roundUpTo(array.stringVoc * 1.2, SPD_DC_VOLTS);
   return {
     dcVolts,
-    acVolts: 275,
+    // Card: 275 V for 230 V single phase, 385 V for three-phase.
+    acVolts: acPhases === 3 ? 385 : 275,
     type: settings.highLightning ? 'Type 1+2' : 'Type 2',
     kA: settings.highLightning ? 60 : 40,
     note: settings.highLightning
@@ -696,6 +841,8 @@ export function sanitizeSettings(input: SizingSettings): { settings: SizingSetti
   };
 
   fix('safetyFactor', 1, 5, 'Load safety factor');
+  fix('energySafetyFactor', 1, 5, 'Energy safety factor');
+  fix('acLineVolts', 100, 1000, 'Three-phase line voltage');
   fix('futureBuffer', 1, 5, 'Inverter future buffer');
   fix('inverterEfficiency', 0.5, 1, 'Inverter efficiency');
   fix('nightFraction', 0, 1, 'Fraction drawn from battery');
@@ -711,6 +858,7 @@ export function sanitizeSettings(input: SizingSettings): { settings: SizingSetti
   fix('panelVoc', 1, 500, 'Panel Voc');
   fix('panelIsc', 0.1, 100, 'Panel Isc');
   fix('controllerMaxPvVolts', 12, 2000, 'Controller max PV volts');
+  fix('hvControllerMaxPvVolts', 12, 2000, 'HV controller max PV volts');
   fix('stringVoltageMargin', 0.1, 1, 'String voltage margin');
   fix('dcDropLimit', 0.001, 0.2, 'DC volt-drop limit');
   fix('acDropLimit', 0.001, 0.2, 'AC volt-drop limit');
@@ -742,21 +890,25 @@ export function computeSizing(lines: LoadLine[], rawSettings: SizingSettings): S
     surge: Number.isFinite(l.surge) ? Math.min(Math.max(1, l.surge), 20) : 1,
   }));
   const audit = auditLoads(lines2, settings);
-  // Array first: it depends only on energy, and its size feeds the system
-  // voltage decision inside sizeInverter.
-  const array = sizeArray(audit, settings);
-  const inverter = sizeInverter(audit, settings, array.arrayWatts);
+  // Array first: its panel count depends only on energy, and its size feeds
+  // the system voltage decision inside sizeInverter. A high-voltage system
+  // then re-strings the same panels for an HV MPPT's wider voltage window.
+  const arrayLv = sizeArray(audit, settings);
+  const inverter = sizeInverter(audit, settings, arrayLv.arrayWatts);
+  const hv = inverter.systemVolts === HV_BUS_VOLTS;
+  const array = hv ? sizeArray(audit, settings, settings.hvControllerMaxPvVolts) : arrayLv;
   const battery = sizeBattery(audit, settings, inverter.systemVolts);
-  const controller = sizeController(array, settings, inverter.systemVolts);
-  const circuits = sizeCircuits(array, controller, inverter, settings);
+  const busVolts = battery.busVolts;
+  const controller = sizeController(array, settings, busVolts);
+  const circuits = sizeCircuits(array, controller, inverter, settings, busVolts);
   const cables = circuits.cables;
   const breakers = circuits.breakers;
-  const spd = sizeSpd(array, settings);
+  const spd = sizeSpd(array, settings, inverter.acPhases);
 
   const warnings: string[] = [...settingWarnings, ...circuits.warnings];
   if (!array.stringVocOk) {
     warnings.push(
-      `String open-circuit voltage (${array.stringVoc.toFixed(0)} V) exceeds the ${array.stringVocLimit.toFixed(0)} V safe limit for a ${settings.controllerMaxPvVolts} V controller. Split the array into more parallel strings or choose a higher-voltage controller — exceeding max PV voltage destroys the controller instantly.`
+      `String open-circuit voltage (${array.stringVoc.toFixed(0)} V) exceeds the ${array.stringVocLimit.toFixed(0)} V safe limit for a ${hv ? settings.hvControllerMaxPvVolts : settings.controllerMaxPvVolts} V controller. Split the array into more parallel strings or choose a higher-voltage controller — exceeding max PV voltage destroys the controller instantly.`
     );
   }
   if (settings.batteryChemistry === 'lead-acid' && settings.depthOfDischarge > 0.5) {
@@ -772,10 +924,10 @@ export function computeSizing(lines: LoadLine[], rawSettings: SizingSettings): S
       `The load needs ${(inverter.requiredWatts / 1000).toFixed(1)} kW of inverter, beyond the largest single ${(INVERTER_SIZES_W[INVERTER_SIZES_W.length - 1] / 1000).toFixed(0)} kW unit listed. Use parallel or three-phase inverters — the figure shown is the largest single unit, not enough on its own.`
     );
   }
-  const batteryToInverterAmps = inverter.ratedWatts / (inverter.systemVolts * settings.inverterEfficiency);
+  const batteryToInverterAmps = inverter.ratedWatts / (busVolts * settings.inverterEfficiency);
   if (batteryToInverterAmps > 250) {
     warnings.push(
-      `Battery-to-inverter current is ${batteryToInverterAmps.toFixed(0)} A at ${inverter.systemVolts} V, which needs very heavy cable and a large DC breaker. A higher-voltage battery bank would cut this current proportionally — worth pricing before committing to this layout.`
+      `Battery-to-inverter current is ${batteryToInverterAmps.toFixed(0)} A at ${busVolts.toFixed(0)} V, which needs very heavy cable and a large DC breaker. A higher-voltage battery bank would cut this current proportionally — worth pricing before committing to this layout.`
     );
   }
   if (audit.totalEnergyWh === 0) {

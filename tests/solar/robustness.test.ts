@@ -155,6 +155,11 @@ describe('Randomised sweep', () => {
         peakSunHours: between(1, 8), panelWatts: pick([300, 400, 550, 650]),
         panelVoc: between(20, 60), panelIsc: between(5, 20),
         controllerMaxPvVolts: pick([100, 150, 250, 500]), highLightning: rnd() > 0.5,
+        energySafetyFactor: between(1, 1.5),
+        systemVoltage: pick(['auto', '12', '24', '48', '384'] as const),
+        acPhases: pick(['auto', '1', '3'] as const),
+        hvControllerMaxPvVolts: pick([500, 800, 1000]),
+        batteryChemistry: pick(['lithium', 'lead-acid'] as const),
       };
       const econ: EconomicSettings = {
         ...DEFAULT_ECONOMIC_SETTINGS,
@@ -163,6 +168,8 @@ describe('Randomised sweep', () => {
         degradationRate: between(0, 0.02), equityShare: between(0, 1),
         costOfEquity: between(0, 0.5), costOfDebt: between(0, 0.5), taxRate: between(0, 0.5),
         benefitBasis: pick(['avoided-cost', 'selling-price'] as const),
+        leadAcidBatteryLifeYears: 1 + Math.floor(rnd() * 5), inverterLifeYears: 3 + Math.floor(rnd() * 15),
+        discountBasis: pick(['real-rate', 'wacc'] as const), inflationRate: between(0, 0.3),
         hybridDieselLitresPerYear: rnd() > 0.8 ? between(0, 5000) : 0,
       };
 
@@ -187,11 +194,18 @@ describe('Randomised sweep', () => {
       });
 
       // Indicators must agree with each other.
-      if (Number.isFinite(e.bcr) && Number.isFinite(e.npv) && e.bcr > 0) {
+      // The 'selling-price' basis prices benefit at the break-even cost, so
+      // BCR = 1 and NPV = 0 up to rounding — exactly on the boundary, where
+      // the strict sign test is meaningless.
+      const onBoundary = Math.abs(e.bcr - 1) < 1e-9;
+      if (Number.isFinite(e.bcr) && Number.isFinite(e.npv) && e.bcr > 0 && !onBoundary) {
         assert.equal(e.bcr > 1, e.npv > 0, `${ctx}: BCR ${e.bcr.toFixed(3)} disagrees with NPV ${e.npv.toFixed(0)}`);
       }
-      if (e.irr !== null && Number.isFinite(e.npv)) {
-        assert.equal(e.irr > econ.realRateOfReturn, e.npv > 0, `${ctx}: IRR disagrees with NPV`);
+      if (e.irr !== null && Number.isFinite(e.npv) && !onBoundary) {
+        assert.equal(e.irr > e.discountRate, e.npv > 0, `${ctx}: IRR disagrees with NPV`);
+      }
+      if (econ.benefitBasis === 'selling-price' && Number.isFinite(e.bcr)) {
+        assert.ok(Math.abs(e.bcr - 1) < 1e-6, `${ctx}: pricing at the corrected cost per kWh must break even exactly, got BCR ${e.bcr}`);
       }
       assert.ok(e.payback.years === null || e.payback.years >= 0, `${ctx}: negative payback`);
       assert.ok(e.om.replacementYears.every((y) => y < econ.lifeYears), `${ctx}: replacement scheduled at or past end of life`);

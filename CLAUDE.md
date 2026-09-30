@@ -48,7 +48,7 @@ ROI) adapted from Sobamowo & Ojolo (2018).
 - `src/lib/solar/economics.ts` — equations (1)–(14b), pure.
 - `src/lib/solar/currency.ts`, `prices.ts` — 13 currencies (NGN base) and the
   price/tariff books. Values are **real Nigerian market figures researched
-  2026-09-16**, with the source URLs and observed ranges in the file header.
+  2026-09-16 and re-checked 2026-09-30**, with the source URLs and observed ranges in the file header.
   They are mid-range estimates from public listings, not quotes, and Nigerian
   solar pricing tracks the naira/dollar rate — re-check them and bump
   `PRICES_LAST_REVIEWED` rather than letting them drift silently. Only NGN
@@ -63,24 +63,43 @@ tariff.
   `data-*` + `querySelector` shape as `StackUp.astro`.
 
 **The R/C/I load class changes the arithmetic, not just the label.** Resistive
-and capacitive loads contribute running power to the design total; inductive
-loads contribute running power × qty × surge. This is the course's rule and is
-confirmed by the whiteboard subtotals matching to the watt. Do not "simplify"
-it back to a single sum.
+and capacitive loads contribute running power × safety factor to the design
+total. Among inductive loads, the *biggest starter* (the appliance group with
+the largest watts × qty × surge) contributes its full surge and every other
+motor running power × safety factor. This is the course's rule — it
+reproduces the original whiteboard's 42.131 kW grand total to the watt from
+the 20-appliance class example (`tests/solar/sizing.test.ts`). Do not change
+it to "every motor at full surge" (that was the 2026-09-16 build: 59.0 kW) or
+"simplify" it to a single sum. Daily energy also carries the course's 1.25
+buffer (`energySafetyFactor`) for battery and array sizing only; the economics
+earn benefit on unbuffered consumption.
 
 **Two distinct surge quantities — don't merge them.** The class design total
-always counts every inductive unit at full surge. The inverter's *surge
-allowance* is the excess above running power, and is either the single largest
-unit's excess (`surgeConcurrency: 'single'`, the default — motors start one at
-a time) or every unit's excess summed (`'all'`). Both are computed across the
-whole load list, so entering "AC ×2" as one row or two rows gives identical
-answers; an earlier version got this wrong in both places.
+counts the biggest starter at full surge. The inverter's *surge allowance* is
+the excess above running power, and is either the single largest unit's excess
+(`surgeConcurrency: 'single'`, the default) or every unit's excess summed
+(`'all'`). Both are computed across the whole load list — identical rows are
+grouped (same name ignoring a trailing number, same watts, same surge) — so
+entering "AC ×2" as one row or two rows gives identical answers.
 
-**Don't reproduce the source material's errors.** The plan documents seven
-contradictions in the course material and three in the cited paper (Table 17's
-NPV is a copy-paste error; equations (8) and (11) don't reconcile with the
-paper's own printed figures, while (9) and (10) reproduce exactly). The engine
-guards each. Read that plan before "fixing" a formula to match a whiteboard
+**Large systems go high-voltage and three-phase.** Above 15 kW, `systemVoltage:
+'auto'` picks an HV battery stack (200–500 V, sized by `sizeBattery`) and
+`acPhases: 'auto'` picks three-phase 400 V; the panels are re-strung for the
+HV MPPT (`hvControllerMaxPvVolts`). A 48 V bus on the class example needed
+1,447 A. Downstream stages use `battery.busVolts`, not the 384 V label.
+
+**One discount rate for every indicator.** NPV, BCR, IRR, payback and LCOE all
+use `discountRate` (the real rate `I` by default, or the eq. (13) WACC
+converted to real with the Fisher relation). Equations (4) and (6) use the
+capital recovery factor, not the paper's ÷n; the paper forms are kept as
+`*PaperForm` for reproducing its tables.
+
+**Don't reproduce the source material's errors.** The plan documents eight
+discrepancies in the course material and the cited paper's errors (Table 17's
+NPV is a copy-paste error; eq. (8) gives 8.30 years against the 10.14
+printed; eqs (4), (6), (12) and (13) are corrected). With the paper's own
+C = $395.55M and m = 13%, eqs (9), (10) and (11) reproduce its tables exactly.
+The engine guards each. Read that plan before "fixing" a formula to match a whiteboard
 photo or a published table.
 
 **A QA pass on 2026-09-16 found and fixed ten defects** — see the "QA pass"
@@ -97,7 +116,7 @@ clamp every input; both `computeSizing` and `computeEconomics` must call them,
 because they receive the settings object separately.
 
 **`npm test` runs a standing suite** — `node --test` over `tests/solar/`,
-69 tests, no new dependencies. This is the exception to the repo's
+84 tests, no new dependencies. This is the exception to the repo's
 disposable-script convention: the solar maths is safety-relevant and two QA
 passes found twelve defects in it, so it earns permanent coverage. The suite
 checks the course's worked examples, reproduces the source paper's Tables 17

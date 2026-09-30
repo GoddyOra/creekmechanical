@@ -25,9 +25,10 @@ import SolarCalculator from '../../../components/SolarCalculator.astro';
         <strong>Load class changes the arithmetic, not just the label.</strong>
         Resistive loads (heaters, filament lighting) and capacitive loads
         (electronics with switch-mode supplies) count at their running power.
-        Inductive loads — motors, compressors, pumps — count at running power
-        multiplied by their start-up surge factor, because they briefly draw
-        several times their rated power when they switch on. The tool suggests
+        Inductive loads — motors, compressors, pumps — briefly draw several
+        times their rated power when they switch on, so the biggest starter
+        counts at its full start-up surge (running power × quantity × surge
+        factor) and the other motors at running power. The tool suggests
         a class from the appliance name; confirm or correct it, because
         misclassifying a motor is the fastest way to undersize an inverter.
       </p>
@@ -51,16 +52,19 @@ import SolarCalculator from '../../../components/SolarCalculator.astro';
 
     <h3>Sizing</h3>
     <p>
-      The load audit splits your appliances by class and totals them — R and C
-      at running power, I at running power times surge — then applies a safety
-      factor to give the design load. The inverter is sized to the largest of
-      three competing demands: the continuous load with its future buffer and
-      efficiency allowance, the continuous load plus the largest single motor
-      surge, and the class-based design total. The battery bank comes from
-      daily energy, the fraction drawn from storage, days of autonomy, loss
-      factor and depth of discharge, then rounds up to whole series strings at
-      the system voltage. The array is sized from daily energy, a factor of
-      safety, the performance ratio and your site's peak sun hours.
+      The load audit splits your appliances by class and totals them the way
+      the course does: every load at running power × a 1.25 safety factor,
+      except the biggest-starting motor, which counts at its full surge. That
+      is the design load — the "grand total power" — and the inverter is sized
+      to it, or to the continuous load plus one motor's surge if that is
+      larger. Daily energy gets the same 1.25 buffer before sizing storage and
+      panels. The battery bank comes from that design energy, the fraction
+      drawn from storage, days of autonomy, loss factor and depth of
+      discharge, then rounds up to whole series strings at the system voltage;
+      above 15 kW the tool moves to a high-voltage battery stack and
+      three-phase output rather than asking a 48 V cable to carry a thousand
+      amps. The array is sized from design energy, a factor of safety, the
+      performance ratio and your site's peak sun hours.
     </p>
     <p>
       Cables are sized twice — once for voltage drop and once for
@@ -81,9 +85,19 @@ import SolarCalculator from '../../../components/SolarCalculator.astro';
       is no fuel, so the fuel-cost term is zero — which is most of why a solar
       system can clear a benefit-cost ratio above 1 at a far lower tariff than
       a gasification plant. Storage has to be replaced part-way through the
-      system life, so a battery replacement term is added to the O&M equation.
-      And panel output degrades, so the levelised cost of electricity is
-      indexed year by year instead of using a constant-output shortcut.
+      system life, so battery and inverter replacement terms are added to the
+      O&M equation. And panel output degrades, so the levelised cost of
+      electricity is indexed year by year instead of using a constant-output
+      shortcut.
+    </p>
+    <p>
+      Two of the paper's equations are corrected rather than copied: its
+      annual-revenue and cost-per-kWh formulas spread the capital by dividing
+      by the plant life, which ignores interest and understates the cost of a
+      usable kWh by more than half. Both use the capital recovery factor here,
+      and every indicator — NPV, benefit-cost ratio, IRR, payback and LCOE — is
+      discounted at one rate, so the LCOE can be compared fairly with a grid
+      tariff.
     </p>
     <p>
       Return on investment is reported three ways on purpose: simple lifetime

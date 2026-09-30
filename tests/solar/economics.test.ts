@@ -5,14 +5,16 @@
 // unmodified equations reproduce Tables 17 and 18, the solar adaptation rests
 // on a verified base.
 //
-// Two of the paper's printed results are NOT reproduced, deliberately — see
-// the assertions at the bottom and the QA section of the plan doc.
+// One printed result is NOT reproduced, deliberately: Table 18's 10.14-year
+// payback. Everything else in Tables 17-18 reproduces from the paper's own
+// Table 16 total cost and Table 14 percentages — see the plan doc.
 
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  annuityFactor, computeNpv, computeBcr, computeIrr, computePayback, computeOm,
-  computeEconomics, DEFAULT_ECONOMIC_SETTINGS, type EconomicSettings,
+  annuityFactor, capitalRecoveryFactor, computeNpv, computeBcr, computeIrr, computePayback, computeOm,
+  computeEconomics, computeAnnualRevenue, computeAnnualRevenuePaperForm, realFromNominal,
+  DEFAULT_ECONOMIC_SETTINGS, type EconomicSettings,
 } from '../../src/lib/solar/economics.ts';
 import { computeSizing, DEFAULT_SETTINGS, type LoadLine } from '../../src/lib/solar/engine.ts';
 import { DEFAULT_PRICES, DEFAULT_TARIFFS } from '../../src/lib/solar/prices.ts';
@@ -20,15 +22,20 @@ import { DEFAULT_PRICES, DEFAULT_TARIFFS } from '../../src/lib/solar/prices.ts';
 const close = (actual: number, expected: number, tol: number, msg: string) =>
   assert.ok(Math.abs(actual - expected) <= tol, `${msg}: got ${actual}, want ~${expected} (±${tol})`);
 
-// Table 18 inputs. `m` is not printed in the paper; it is recovered from the
-// accumulated-cost row, which is what makes the rest of the table checkable.
-const C = 270_000_000;
+// Table 18 inputs, straight from the paper: C is Table 16's "Total Cost"
+// ($395,550,000) and m is Table 14's labour (10%) + repair and maintenance
+// (3%) = 13%. With these, the paper's NPV of O&M ($437,751,230), BCR, NPV,
+// IRR (17.55%) and annual revenue ($41,666,511) all reproduce. An earlier
+// version used C = $270M with m back-solved to 24.51%; that matches the total
+// cost row but splits it wrongly, which is why its IRR came out at 20.87%.
+const C = 395_550_000;
+const m = 0.13;
 const BA18 = 123_804_026;
 const BA17 = 98_345_016;
 const N = 20;
 const I = 0.10;
 const A = annuityFactor(I, N);
-const M = (833_301_230 / C - 1) / A * C; // absolute annual O&M
+const M = m * C; // absolute annual O&M, $51,421,500
 const econ: EconomicSettings = { ...DEFAULT_ECONOMIC_SETTINGS, lifeYears: N, realRateOfReturn: I };
 
 describe('Reproducing Sobamowo & Ojolo (2018)', () => {
@@ -39,7 +46,15 @@ describe('Reproducing Sobamowo & Ojolo (2018)', () => {
   });
 
   test('Table 18 — accumulated NPV of all cost', () => {
-    close(C + M * A, 833_301_230, 1000, 'paper prints 833,301,230');
+    close(C + M * A, 833_301_230, 50_000, 'paper prints 833,301,230');
+  });
+
+  test('Tables 17-18 — NPV of O&M cost, m x C x A', () => {
+    close(M * A, 437_751_230, 50_000, 'paper prints 437,751,230');
+  });
+
+  test('Tables 17-18 — annual revenue, paper form of eq. (4)', () => {
+    close(computeAnnualRevenuePaperForm(C, m, econ), 41_666_511, 1_000, 'paper prints 41,666,511');
   });
 
   test('Table 18 — BCR 1.265', () => close(computeBcr(C, BA18, M, econ), 1.265, 0.002, 'BCR'));
@@ -50,23 +65,22 @@ describe('Reproducing Sobamowo & Ojolo (2018)', () => {
 
   test("Table 17's printed NPV is a copy-paste error, and we do not reproduce it", () => {
     const npv17 = computeNpv(C, BA17, M, econ);
-    close(npv17, 3_965_330, 120_000, "Table 17's own rows give ~3.97M");
+    close(npv17, 3_909_891, 60_000, "Table 17's own rows give 837,211,121 - 833,301,230 = 3,909,891");
     assert.ok(Math.abs(npv17 - 220_642_467) > 1e6, 'must NOT equal the Table 18 figure the paper reprints');
   });
 
-  test('equation (8) is the corrected discounted payback, not the paper\'s printed form', () => {
-    // The paper prints n = -ln(1 - IC/(B_A - mC))/ln(1+I), which needs the
-    // ANNUAL net benefit to exceed TOTAL capital for the log to be defined.
-    assert.ok(1 - C / (BA18 - M) < 0, 'the printed form is undefined at the paper\'s own inputs');
+  test('equation (8) reads "IC" as I x C; the printed 10.14 years is not reproduced', () => {
+    // Read as I_C (the nomenclature's investment cost) the log is undefined.
+    assert.ok(1 - C / (BA18 - M) < 0, 'reading IC as I_C is undefined at the paper\'s own inputs');
     const pb = computePayback(C, BA18, M, econ);
-    assert.notEqual(pb.years, null, 'the corrected form must return a number');
-    close(pb.years!, 6.63, 0.02, 'corrected discounted payback (paper prints 10.14)');
+    assert.notEqual(pb.years, null, 'the I x C reading must return a number');
+    close(pb.years!, 8.30, 0.02, 'discounted payback (paper prints 10.14)');
   });
 
-  test('equation (11) IRR follows the stated equation, diverging from the printed 17.55%', () => {
+  test('equation (11) IRR reproduces the printed 17.55%', () => {
     const irr = computeIrr(C, BA18, M, econ);
     assert.notEqual(irr, null);
-    close(irr! * 100, 20.87, 0.05, 'IRR');
+    close(irr! * 100, 17.55, 0.05, 'IRR');
   });
 });
 
@@ -82,9 +96,21 @@ describe('Solar-specific adaptations', () => {
   });
 
   test('(3) battery replacement is scheduled inside the system life, never at its end', () => {
-    const om = computeOm({ battery: 20e6, total: 100e6 } as never, { ...DEFAULT_ECONOMIC_SETTINGS, lifeYears: 20, batteryLifeYears: 5 });
+    const om = computeOm({ battery: 20e6, inverter: 0, total: 100e6 } as never, { ...DEFAULT_ECONOMIC_SETTINGS, lifeYears: 20, batteryLifeYears: 5 });
     assert.deepEqual(om.replacementYears, [5, 10, 15], 'no replacement at year 20 — the bank is end-of-life anyway');
-    close(om.batteryReplacementAnnualised, (20e6 * 3) / 20, 1, 'annualised replacement');
+    const pv = 20e6 / 1.1 ** 5 + 20e6 / 1.1 ** 10 + 20e6 / 1.1 ** 15;
+    close(om.batteryReplacementAnnualised, pv * capitalRecoveryFactor(0.1, 20), 1, 'equivalent annual cost of the replacements');
+  });
+
+  test('(3) inverters are replaced too, and lead-acid uses its own (shorter) life', () => {
+    const loads: LoadLine[] = [{ name: 'x', loadClass: 'capacitive', watts: 800, qty: 1, hours: 10, surge: 1 }];
+    const s = computeSizing(loads, DEFAULT_SETTINGS);
+    const e = computeEconomics(s, DEFAULT_SETTINGS, DEFAULT_ECONOMIC_SETTINGS, DEFAULT_PRICES, DEFAULT_TARIFFS);
+    assert.deepEqual(e.om.inverterReplacementYears, [10], 'a 10-year inverter is replaced once in 20 years');
+    assert.ok(e.om.inverterReplacementAnnualised > 0);
+    const la = { ...DEFAULT_SETTINGS, batteryChemistry: 'lead-acid' as const, depthOfDischarge: 0.5 };
+    const eLa = computeEconomics(computeSizing(loads, la), la, DEFAULT_ECONOMIC_SETTINGS, DEFAULT_PRICES, DEFAULT_TARIFFS);
+    assert.deepEqual(eLa.om.replacementYears, [3, 6, 9, 12, 15, 18], 'slide 208: lead-acid lasts ~3 years of daily cycling');
   });
 
   test('(3) the battery replacement term actually reaches NPV, BCR, IRR and payback', () => {
@@ -123,7 +149,36 @@ describe('Solar-specific adaptations', () => {
     const loads: LoadLine[] = [{ name: 'x', loadClass: 'capacitive', watts: 500, qty: 1, hours: 8, surge: 1 }];
     const s = computeSizing(loads, DEFAULT_SETTINGS);
     const e = computeEconomics(s, DEFAULT_SETTINGS, { ...DEFAULT_ECONOMIC_SETTINGS, equityShare: 1, costOfEquity: 0.12 }, DEFAULT_PRICES, DEFAULT_TARIFFS);
-    close(e.discountRate, 0.12, 1e-9, 'all-equity WACC');
+    close(e.wacc, 0.12, 1e-9, 'all-equity WACC');
+  });
+
+  test('(13) with the paper\'s Table 13 inputs the WACC is 20.1%, not the 17% printed', () => {
+    const loads: LoadLine[] = [{ name: 'x', loadClass: 'capacitive', watts: 500, qty: 1, hours: 8, surge: 1 }];
+    const s = computeSizing(loads, DEFAULT_SETTINGS);
+    const e = computeEconomics(s, DEFAULT_SETTINGS, { ...DEFAULT_ECONOMIC_SETTINGS, equityShare: 0.3, costOfEquity: 0.29, costOfDebt: 0.24, taxRate: 0.32 }, DEFAULT_PRICES, DEFAULT_TARIFFS);
+    close(e.wacc, 0.30 * 0.29 + 0.70 * 0.24 * 0.68, 1e-9, 'WACC');
+    close(e.wacc, 0.2012, 1e-4, '20.1%');
+  });
+
+  test('one discount rate reaches every indicator, including LCOE', () => {
+    const loads: LoadLine[] = [{ name: 'x', loadClass: 'capacitive', watts: 800, qty: 1, hours: 10, surge: 1 }];
+    const s = computeSizing(loads, DEFAULT_SETTINGS);
+    const real = computeEconomics(s, DEFAULT_SETTINGS, DEFAULT_ECONOMIC_SETTINGS, DEFAULT_PRICES, DEFAULT_TARIFFS);
+    close(real.discountRate, DEFAULT_ECONOMIC_SETTINGS.realRateOfReturn, 1e-12, 'default basis is the real rate I');
+    // With no degradation and no replacements, LCOE equals the corrected (6)
+    // exactly — the two only agree if both use the same rate.
+    const flat = { ...DEFAULT_ECONOMIC_SETTINGS, degradationRate: 0, batteryLifeYears: 25, inverterLifeYears: 25 };
+    const e = computeEconomics(s, DEFAULT_SETTINGS, flat, DEFAULT_PRICES, DEFAULT_TARIFFS);
+    close(e.lcoe.value, e.costPerKwh, 1e-6 * e.costPerKwh, 'LCOE (12) = C(CRF+m)/E (6)');
+    const w = computeEconomics(s, DEFAULT_SETTINGS, { ...DEFAULT_ECONOMIC_SETTINGS, discountBasis: 'wacc' }, DEFAULT_PRICES, DEFAULT_TARIFFS);
+    close(w.discountRate, realFromNominal(w.wacc, DEFAULT_ECONOMIC_SETTINGS.inflationRate), 1e-12, 'WACC basis is converted to real (Fisher)');
+  });
+
+  test('(4) uses the capital recovery factor; the paper\'s /n form is lower by n x CRF', () => {
+    const e2: EconomicSettings = { ...DEFAULT_ECONOMIC_SETTINGS, lifeYears: 20, realRateOfReturn: 0.1 };
+    const corrected = computeAnnualRevenue(1e6, 0, e2);
+    const paper = computeAnnualRevenuePaperForm(1e6, 0, e2);
+    close(corrected / paper, 20 * capitalRecoveryFactor(0.1, 20), 1e-9, 'ratio n x CRF = 2.35');
   });
 
   test('(14) ROI reports simple, discounted and annual, and flags divergence', () => {

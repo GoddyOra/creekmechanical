@@ -36,6 +36,7 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
         <input type="number" data-add-hours step="any" min="0" max="24" placeholder="8" />
       </label>
       <button type="button" class="ref-btn highlight" data-add-load>Add load</button>
+      <button type="button" class="ref-btn" data-course-example title="The 20-appliance load list from the course whiteboards — reproduces the 42.131 kW grand total">Load the course example</button>
     </div>
     <datalist id="solar-appliances">
       {applianceNames.map((n) => <option value={n}></option>)}
@@ -64,20 +65,24 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
 
     <div class="solar-class-note">
       <strong>Why the class matters:</strong> resistive and capacitive loads
-      count at their running power. Inductive loads — motors and compressors —
-      count at running power <em>multiplied by their surge factor</em>, because
-      they draw several times their rated power for a second or two at
-      start-up. Getting a load into the wrong class is the fastest way to
-      undersize an inverter.
+      count at their running power × the safety factor. Inductive loads —
+      motors and compressors — draw several times their rated power for a
+      second or two at start-up, so the <em>biggest starter</em> (the
+      appliance line with the largest running × qty × surge) counts at its
+      full surge, and every other motor at running power × the safety factor.
+      That is the course's rule: it reproduces the whiteboard's 42.131 kW.
+      Getting a load into the wrong class is the fastest way to undersize an
+      inverter.
     </div>
 
     <div class="stackup-results" data-audit hidden>
       <div class="result-row"><span class="result-label">Resistive (R)</span><span class="result-value" data-sum-r>—</span></div>
       <div class="result-row"><span class="result-label">Capacitive (C)</span><span class="result-value" data-sum-c>—</span></div>
-      <div class="result-row"><span class="result-label">Inductive (I) — includes surge</span><span class="result-value" data-sum-i>—</span></div>
+      <div class="result-row"><span class="result-label">Inductive (I) — biggest starter at full surge</span><span class="result-value" data-sum-i>—</span></div>
       <div class="result-row"><span class="result-label">Total running power</span><span class="result-value" data-sum-running>—</span></div>
       <div class="result-row"><span class="result-label">Grand total design power</span><span class="result-value" data-sum-design>—</span></div>
-      <div class="result-row"><span class="result-label">Total daily energy</span><span class="result-value" data-sum-energy>—</span></div>
+      <div class="result-row"><span class="result-label">Total daily energy consumed</span><span class="result-value" data-sum-energy>—</span></div>
+      <div class="result-row"><span class="result-label">Design daily energy (× energy safety factor)</span><span class="result-value" data-sum-design-energy>—</span></div>
     </div>
   </section>
 
@@ -85,7 +90,8 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
   <section data-panel="2" hidden>
     <p class="solar-lede">
       Every constant below is editable. Defaults follow the course material —
-      1.25 safety factor, 0.65 performance ratio, 550 W panels.
+      1.25 safety factor on power and on energy, full-day battery autonomy at
+      90% depth of discharge, 0.65 performance ratio, 550 W panels.
     </p>
     <div class="solar-fields" data-sizing-fields></div>
 
@@ -187,9 +193,37 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
   import { formatSolarReport } from '../lib/solar/report';
 
   const root = document.querySelector<HTMLElement>('[data-solar]')!;
-  const STORAGE_KEY = 'creek-solar-v1';
+  // v2: the course-alignment pass changed several defaults (energy safety
+  // factor, full-day battery, grand-total inverter basis, tariffs). Saved v1
+  // SETTINGS would silently override them, so only the load list migrates.
+  const STORAGE_KEY = 'creek-solar-v2';
+  const LEGACY_STORAGE_KEY = 'creek-solar-v1';
 
   // ---- state -------------------------------------------------------------
+  /** The 20-appliance class example from the course whiteboards. */
+  const COURSE_EXAMPLE_LOADS: LoadLine[] = [
+    { name: 'Split unit AC (2 HP)', loadClass: 'inductive', watts: 1500, qty: 5, hours: 6, surge: 3 },
+    { name: 'Washing machine', loadClass: 'inductive', watts: 1500, qty: 1, hours: 2, surge: 3 },
+    { name: 'Freezer', loadClass: 'inductive', watts: 300, qty: 1, hours: 24, surge: 3 },
+    { name: 'Fridge', loadClass: 'inductive', watts: 200, qty: 1, hours: 24, surge: 3 },
+    { name: 'Pumping machine', loadClass: 'inductive', watts: 1500, qty: 1, hours: 1, surge: 3 },
+    { name: 'Microwave', loadClass: 'inductive', watts: 1500, qty: 1, hours: 0.5, surge: 1.5 },
+    { name: 'Blender', loadClass: 'inductive', watts: 1000, qty: 1, hours: 0.5, surge: 2 },
+    { name: 'Ceiling fan', loadClass: 'inductive', watts: 75, qty: 7, hours: 12, surge: 1.5 },
+    { name: 'Television', loadClass: 'capacitive', watts: 200, qty: 4, hours: 6, surge: 1 },
+    { name: 'Sound system', loadClass: 'capacitive', watts: 300, qty: 1, hours: 3, surge: 1 },
+    { name: 'Laptop', loadClass: 'capacitive', watts: 40, qty: 2, hours: 6, surge: 1 },
+    { name: 'Desktop', loadClass: 'capacitive', watts: 150, qty: 1, hours: 4, surge: 1 },
+    { name: 'Decoder', loadClass: 'capacitive', watts: 25, qty: 1, hours: 6, surge: 1 },
+    { name: 'PS5', loadClass: 'capacitive', watts: 100, qty: 1, hours: 4, surge: 1 },
+    { name: 'Router', loadClass: 'capacitive', watts: 25, qty: 1, hours: 24, surge: 1 },
+    { name: 'LED bulb', loadClass: 'resistive', watts: 10, qty: 20, hours: 12, surge: 1 },
+    { name: 'Electric iron', loadClass: 'resistive', watts: 1500, qty: 1, hours: 1, surge: 1 },
+    { name: 'Water heater', loadClass: 'resistive', watts: 3000, qty: 1, hours: 1, surge: 1 },
+    { name: 'Toaster', loadClass: 'resistive', watts: 1500, qty: 1, hours: 1, surge: 1 },
+    { name: 'Air frier', loadClass: 'resistive', watts: 1500, qty: 1, hours: 1, surge: 1 },
+  ];
+
   const SEED_LOADS: LoadLine[] = [
     { name: 'LED bulb', loadClass: 'resistive', watts: 10, qty: 20, hours: 6, surge: 1 },
     { name: 'Television', loadClass: 'capacitive', watts: 100, qty: 2, hours: 6, surge: 1 },
@@ -233,6 +267,7 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     { key: 'performanceRatio', label: 'Performance ratio', step: 0.01, min: 0.1, max: 1 },
     { key: 'arrayFoS', label: 'Array factor of safety', step: 0.05, min: 1 },
     { key: 'safetyFactor', label: 'Load safety factor', step: 0.05, min: 1 },
+    { key: 'energySafetyFactor', label: 'Energy safety factor', step: 0.05, min: 1, hint: 'Course: 1.25 on daily energy for battery and array sizing (86.88 → 108.6 kWh). Savings are still earned on actual consumption.' },
     { key: 'futureBuffer', label: 'Inverter future buffer', step: 0.05, min: 1 },
     { key: 'inverterEfficiency', label: 'Inverter efficiency', step: 0.01, min: 0.5, max: 1 },
     { key: 'surgeConcurrency', label: 'Multi-unit surge', options: [
@@ -240,9 +275,22 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
       { value: 'all', label: 'All units cold-start together' },
     ], hint: 'Pick "all" if a grid outage can restart a bank of compressors together.' },
     { key: 'inverterBasis', label: 'Inverter sized by', options: [
-      { value: 'largest-surge', label: 'Largest single motor surge' },
-      { value: 'class-total', label: 'Class total (every motor at once)' },
-    ], hint: 'The class total sums every inductive surge. Realistic for a simultaneous cold start, very conservative otherwise.' },
+      { value: 'class-total', label: 'Grand total power (course)' },
+      { value: 'largest-surge', label: 'Running load + one unit\'s surge' },
+    ], hint: 'The course sizes on the grand total: running × 1.25 plus the biggest starter\'s full surge.' },
+    { key: 'systemVoltage', label: 'Battery bus voltage', options: [
+      { value: 'auto', label: 'Auto (48 V up to 15 kW, HV above)' },
+      { value: '12', label: '12 V' },
+      { value: '24', label: '24 V' },
+      { value: '48', label: '48 V' },
+      { value: '384', label: 'High voltage (200–500 V stack)' },
+    ], hint: 'Above ~15 kW a single 48 V bus needs 400+ A cables. The course cable board uses a ~400 V bank for its 42 kW example.' },
+    { key: 'acPhases', label: 'AC output', options: [
+      { value: 'auto', label: 'Auto (three-phase above 15 kW)' },
+      { value: '1', label: 'Single-phase' },
+      { value: '3', label: 'Three-phase' },
+    ] },
+    { key: 'acLineVolts', label: 'Three-phase line voltage', unit: 'V', step: 5, min: 100 },
     { key: 'batteryChemistry', label: 'Battery chemistry', options: [
       { value: 'lithium', label: 'Lithium LiFePO4' },
       { value: 'lead-acid', label: 'Lead-acid / tubular' },
@@ -251,9 +299,10 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     { key: 'batteryUnitVolts', label: 'Battery unit voltage', unit: 'V', step: 12, min: 2 },
     { key: 'batteryUnitAh', label: 'Battery unit capacity', unit: 'Ah', step: 10, min: 1 },
     { key: 'daysAutonomy', label: 'Days of autonomy', step: 0.5, min: 0.5 },
-    { key: 'nightFraction', label: 'Fraction drawn from battery', step: 0.05, min: 0, max: 1, hint: '0.6–0.7 typical; 1.0 for full off-grid autonomy.' },
-    { key: 'lossFactor', label: 'Storage loss factor', step: 0.01, min: 1 },
+    { key: 'nightFraction', label: 'Fraction drawn from battery', step: 0.05, min: 0, max: 1, hint: 'Course whiteboard: 1.0 (full day). The WhatsApp card uses 0.7 with a 1.15 loss factor.' },
+    { key: 'lossFactor', label: 'Storage loss factor', step: 0.01, min: 1, hint: 'Course whiteboard: 1.0. WhatsApp card: 1.15.' },
     { key: 'controllerMaxPvVolts', label: 'Controller max PV volts', unit: 'V', step: 50, min: 50 },
+    { key: 'hvControllerMaxPvVolts', label: 'HV inverter max PV volts', unit: 'V', step: 50, min: 50, hint: 'Used only on a high-voltage system, to string the same panels longer.' },
     { key: 'acVolts', label: 'Mains voltage', unit: 'V', step: 10, min: 100 },
     { key: 'dcDropLimit', label: 'DC volt-drop limit', percent: true, step: 0.005, min: 0.005 },
     { key: 'acDropLimit', label: 'AC volt-drop limit', percent: true, step: 0.005, min: 0.005 },
@@ -286,9 +335,16 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
 
   const ECON_FIELDS: FieldSpec[] = [
     { key: 'lifeYears', label: 'System life', unit: 'yr', step: 1, min: 1 },
-    { key: 'batteryLifeYears', label: 'Battery life', unit: 'yr', step: 1, min: 1, hint: 'Drives the replacement term added to equation (3).' },
+    { key: 'batteryLifeYears', label: 'Lithium battery life', unit: 'yr', step: 1, min: 1, hint: 'Drives the replacement term added to equation (3).' },
+    { key: 'leadAcidBatteryLifeYears', label: 'Lead-acid battery life', unit: 'yr', step: 1, min: 1, hint: 'Course slide 208: 200–1,000 cycles, about 1–3 years of daily cycling.' },
+    { key: 'inverterLifeYears', label: 'Inverter life', unit: 'yr', step: 1, min: 1, hint: 'Warranties run 5–10 years (slide 245).' },
     { key: 'omFraction', label: 'Annual O&M', percent: true, step: 0.005, min: 0 },
     { key: 'realRateOfReturn', label: 'Real rate of return (I)', percent: true, step: 0.01 },
+    { key: 'discountBasis', label: 'Discount every indicator at', options: [
+      { value: 'real-rate', label: 'Real rate of return I (paper Table 14)' },
+      { value: 'wacc', label: 'WACC (13), converted to real' },
+    ], hint: 'One rate for NPV, BCR, IRR, payback and LCOE, so LCOE compares fairly with a tariff.' },
+    { key: 'inflationRate', label: 'Inflation', percent: true, step: 0.005, min: 0, hint: 'Turns the nominal WACC into a real rate (Fisher). NBS, Aug 2026: 15.39%.' },
     { key: 'degradationRate', label: 'Panel degradation', percent: true, step: 0.001, min: 0, hint: 'Year-indexes equation (12).' },
     { key: 'roundTripEfficiency', label: 'Battery round-trip efficiency', step: 0.01, min: 0.5, max: 1 },
     { key: 'auxiliaryPercent', label: 'Auxiliary consumption', unit: '%', step: 0.5, min: 0 },
@@ -296,7 +352,7 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     { key: 'annualLabour', label: 'Annual labour', money: true, step: 'any', min: 0 },
     { key: 'annualHours', label: 'Annual hours (N)', unit: 'h', step: 1, min: 1 },
     { key: 'equityShare', label: 'Equity share', percent: true, step: 0.05, min: 0, max: 1 },
-    { key: 'costOfEquity', label: 'Cost of equity', percent: true, step: 0.01, min: 0 },
+    { key: 'costOfEquity', label: 'Cost of equity', percent: true, step: 0.01, min: 0, hint: 'Nominal. Paper Table 13: 29% (its 17% is the WACC).' },
     { key: 'costOfDebt', label: 'Cost of debt', percent: true, step: 0.01, min: 0 },
     { key: 'taxRate', label: 'Tax rate', percent: true, step: 0.01, min: 0, max: 1, hint: 'Zero for a residential system — there is no tax shield to claim.' },
     { key: 'hybridDieselLitresPerYear', label: 'Backup generator diesel', unit: 'L/yr', step: 10, min: 0, hint: 'Non-zero makes equation (5) non-zero.' },
@@ -615,16 +671,17 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     const a = result.audit;
     auditBox.hidden = false;
     const set = (sel: string, text: string) => { root.querySelector(sel)!.textContent = text; };
-    set('[data-sum-r]', `${a.byClass.resistive.runningWatts.toFixed(0)} W`);
-    set('[data-sum-c]', `${a.byClass.capacitive.runningWatts.toFixed(0)} W`);
-    set('[data-sum-i]', `${a.byClass.inductive.runningWatts.toFixed(0)} W running → ${a.byClass.inductive.designWatts.toFixed(0)} W with surge`);
+    set('[data-sum-i]', `${a.byClass.inductive.runningWatts.toFixed(0)} W running → ${a.byClass.inductive.designWatts.toFixed(0)} W${a.largestSurgeGroup ? ` (biggest starter: ${a.largestSurgeGroup}, ${a.largestGroupSurgeWatts.toFixed(0)} W)` : ''}`);
+    set('[data-sum-r]', `${a.byClass.resistive.runningWatts.toFixed(0)} W running → ${a.byClass.resistive.designWatts.toFixed(0)} W`);
+    set('[data-sum-c]', `${a.byClass.capacitive.runningWatts.toFixed(0)} W running → ${a.byClass.capacitive.designWatts.toFixed(0)} W`);
     set('[data-sum-running]', kw(a.totalRunningWatts));
     set('[data-sum-design]', kw(a.grandTotalDesignWatts));
     set('[data-sum-energy]', num(a.totalEnergyWh / 1000, 2, ' kWh/day'));
+    set('[data-sum-design-energy]', num(a.designEnergyWh / 1000, 2, ' kWh/day'));
 
     sizingResults.hidden = false;
-    set('[data-r-inverter]', `${(result.inverter.ratedWatts / 1000).toFixed(1)} kW @ ${result.inverter.systemVolts} V — set by ${result.inverter.governedBy}`);
-    set('[data-r-battery]', `${(result.battery.installedWh / 1000).toFixed(1)} kWh — ${result.battery.unitCount} × ${settings.batteryUnitVolts} V ${settings.batteryUnitAh} Ah (${result.battery.seriesCount}S × ${result.battery.parallelStrings}P)`);
+    set('[data-r-inverter]', `${(result.inverter.ratedWatts / 1000).toFixed(1)} kW, ${result.inverter.acPhases === 3 ? 'three-phase' : 'single-phase'}, on a ${result.battery.busVolts.toFixed(0)} V battery bus — set by ${result.inverter.governedBy === 'class-total' ? 'grand total power' : result.inverter.governedBy}`);
+    set('[data-r-battery]', `${(result.battery.installedWh / 1000).toFixed(1)} kWh installed (${(result.battery.bankNameplateWh / 1000).toFixed(1)} kWh needed) — ${result.battery.unitCount} × ${settings.batteryUnitVolts} V ${settings.batteryUnitAh} Ah (${result.battery.seriesCount}S × ${result.battery.parallelStrings}P)`);
     set('[data-r-array]', `${(result.array.arrayWatts / 1000).toFixed(2)} kWp — ${result.array.panelCount} × ${settings.panelWatts} W (${result.array.seriesPerString}S × ${result.array.parallelStrings}P, string Voc ${result.array.stringVoc.toFixed(0)} V)`);
     set('[data-r-controller]', `${result.controller.unitCount > 1 ? `${result.controller.unitCount} × ` : ''}${result.controller.ratedAmps} A ${result.controller.type} — ${result.controller.exactAmps.toFixed(1)} A calculated`);
     set('[data-r-spd]', `${result.spd.type}, ${result.spd.kA} kA — ${result.spd.dcVolts} V DC / ${result.spd.acVolts} V AC`);
@@ -694,17 +751,18 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     indicatorBox.replaceChildren(
       row('(2) Annual energy generated', num(e.energy.deliveredKwh, 0, ' kWh/yr')),
       row('      used by the loads', `${num(e.energy.usefulKwh, 0, ' kWh/yr')}${e.energy.surplusFraction > 0.01 ? ` — ${(e.energy.surplusFraction * 100).toFixed(0)}% surplus earns nothing` : ''}`),
-      row('(3) Annual O&M (M)', `${money(e.om.total)} — incl. ${money(e.om.batteryReplacementAnnualised)} battery replacement`),
-      row('(4) Annual revenue (AR)', money(e.annualRevenue)),
+      row('(3) Annual O&M (M)', `${money(e.om.total)} — incl. ${money(e.om.batteryReplacementAnnualised)} battery and ${money(e.om.inverterReplacementAnnualised)} inverter replacement`),
+      row('(4) Annual revenue requirement, C(CRF + m)', `${money(e.annualRevenue)} — paper's ÷n form: ${money(e.annualRevenuePaperForm)}`),
       row('(5) Fuel cost', e.fuelCost === 0 ? `${money(0)} — solar has no fuel` : money(e.fuelCost)),
-      row('(6) Cost per kWh', `${money(e.costPerKwh)}/kWh`),
+      row('(6) Cost per kWh used, C(CRF + m)/E', `${money(e.costPerKwh)}/kWh — paper's form: ${money(e.costPerKwhPaperForm)}/kWh`),
       row('(7) Annual benefit (B_A)', `${money(e.benefit.total)} (${e.benefit.basis})`),
       row('(8) Payback period', e.payback.years === null ? `never — ${e.payback.reason ?? ''}` : num(e.payback.years, 2, ' yr')),
       row('(9) Net present value', money(e.npv)),
       row('(10) Benefit cost ratio', Number.isFinite(e.bcr) ? `${e.bcr.toFixed(3)} — ${e.bcr > 1 ? 'acceptable' : 'below 1, not acceptable'}` : '—'),
       row('(11) Internal rate of return', e.irr === null ? 'no real solution' : num(e.irr * 100, 2, '%')),
       row('(12) LCOE', `${money(e.lcoe.value)}/kWh`),
-      row('(13) Discount rate (WACC)', num(e.discountRate * 100, 2, '%')),
+      row('(13) WACC', `${num(e.wacc * 100, 2, '%')} nominal, ${num(e.realWacc * 100, 2, '%')} real`),
+      row('      Discount rate used for every indicator', `${num(e.discountRate * 100, 2, '%')} real`),
       row('(14) Simple ROI', num(e.roi.simple, 1, '%')),
       row('(14a) Discounted ROI', num(e.roi.discounted, 1, '%')),
       row('(14b) Annual ROI', num(e.roi.annual, 1, '%')),
@@ -754,7 +812,14 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
   function restore() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return;
+      if (!raw) {
+        const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+        if (legacy) {
+          const old = JSON.parse(legacy);
+          if (Array.isArray(old.loads) && old.loads.length) loads = old.loads;
+        }
+        return;
+      }
       const saved = JSON.parse(raw);
       if (Array.isArray(saved.loads) && saved.loads.length) loads = saved.loads;
       if (saved.settings) settings = { ...DEFAULT_SETTINGS, ...saved.settings };
@@ -807,6 +872,12 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     link.download = 'solar-sizing-report.txt';
     link.click();
     URL.revokeObjectURL(url);
+  });
+
+  root.querySelector<HTMLButtonElement>('[data-course-example]')!.addEventListener('click', () => {
+    loads = COURSE_EXAMPLE_LOADS.map((l) => ({ ...l }));
+    clearError();
+    recompute();
   });
 
   root.querySelector<HTMLButtonElement>('[data-reset]')!.addEventListener('click', () => {

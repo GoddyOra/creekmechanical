@@ -1,10 +1,11 @@
 // Appliance catalog and load classification for the solar sizing tool.
 //
 // The R / C / I classification is NOT cosmetic — it changes the arithmetic.
-// Per the course material (whiteboard photos 1-3), resistive and capacitive
-// loads contribute only their running power to the design total, while
-// inductive loads contribute running power MULTIPLIED by their surge factor.
-// That is why every line needs a class before Stage 0 can run.
+// Per the course material (whiteboard photos 1-4), resistive and capacitive
+// loads contribute running power x the safety factor to the design total,
+// while among inductive loads the biggest starter contributes its full surge
+// (running x qty x surge factor) and every other motor running x safety
+// factor. That is why every line needs a class before Stage 0 can run.
 //
 // This module only *suggests* a classification from the appliance name. The
 // user approves or overrides it in the UI — a suggestion that silently
@@ -21,7 +22,7 @@ export const LOAD_CLASS_LABEL: Record<LoadClass, string> = {
 export const LOAD_CLASS_NOTE: Record<LoadClass, string> = {
   resistive: 'Heating elements and filament lighting. No start-up surge — counts at running power.',
   capacitive: 'Electronics with switch-mode supplies. No meaningful surge — counts at running power.',
-  inductive: 'Motors and compressors. Draws several times running power for 1-3 s at start-up, so its surge is included in the design total.',
+  inductive: 'Motors and compressors. Draws several times running power for 1-3 s at start-up; the biggest starter enters the design total at its full surge.',
 };
 
 export interface ApplianceTemplate {
