@@ -8,7 +8,7 @@
 // diameter) rather than a specific ISO 4014/4032 size table — close for
 // common metric sizes, not a substitute for a real fastener spec sheet.
 import { booleans, primitives } from '@jscad/modeling';
-import type { Geom3 } from '@jscad/modeling/src/geometries/geom3/type';
+import type { Geom3 } from '@jscad/modeling/src/geometries/types';
 
 export interface FastenerParams {
   type: number; // 0 = hex bolt, 1 = hex nut

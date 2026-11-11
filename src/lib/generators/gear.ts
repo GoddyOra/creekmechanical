@@ -14,7 +14,7 @@
 // callback instead, verified to produce the expected [0, height] z-range
 // and the exact requested twist angle.
 import { booleans, extrusions, geometries, maths, primitives } from '@jscad/modeling';
-import type { Geom3 } from '@jscad/modeling/src/geometries/geom3/type';
+import type { Geom3 } from '@jscad/modeling/src/geometries/types';
 
 export interface GearParams {
   module: number;

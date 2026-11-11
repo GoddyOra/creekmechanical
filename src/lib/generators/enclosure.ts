@@ -3,7 +3,7 @@
 // export — a friction-fit/interlocking lid lip is a reasonable future
 // enhancement, not attempted here; the UI copy says so.
 import { booleans, primitives, transforms } from '@jscad/modeling';
-import type { Geom3 } from '@jscad/modeling/src/geometries/geom3/type';
+import type { Geom3 } from '@jscad/modeling/src/geometries/types';
 
 export interface EnclosureParams {
   width: number;

@@ -10,7 +10,7 @@
 // operation happens to be a boolean — always use toPolygons().
 import * as THREE from 'three';
 import { booleans, geometries, primitives } from '@jscad/modeling';
-import type { Geom3 } from '@jscad/modeling/src/geometries/geom3/type';
+import type { Geom3 } from '@jscad/modeling/src/geometries/types';
 
 export function geom3ToThreeGeometry(geom: Geom3): THREE.BufferGeometry {
   const polygons = geometries.geom3.toPolygons(geom);

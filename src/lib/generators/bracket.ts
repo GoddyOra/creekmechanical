@@ -6,7 +6,7 @@
 // each is drilled through a leg's thickness (Y-axis for leg1, X-axis for
 // leg2), not along the cylinder's default Z axis.
 import { booleans, extrusions, primitives, transforms } from '@jscad/modeling';
-import type { Geom3 } from '@jscad/modeling/src/geometries/geom3/type';
+import type { Geom3 } from '@jscad/modeling/src/geometries/types';
 
 export interface BracketParams {
   legLength1: number;

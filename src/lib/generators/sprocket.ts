@@ -10,7 +10,7 @@
 // non-self-intersecting closed outline (an earlier hand-connected-arcs
 // approach did NOT — see git history). Say so in the UI copy.
 import { booleans, extrusions, primitives } from '@jscad/modeling';
-import type { Geom3 } from '@jscad/modeling/src/geometries/geom3/type';
+import type { Geom3 } from '@jscad/modeling/src/geometries/types';
 
 export interface SprocketParams {
   pitch: number;

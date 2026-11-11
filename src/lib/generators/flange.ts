@@ -1,5 +1,5 @@
 import { booleans, primitives } from '@jscad/modeling';
-import type { Geom3 } from '@jscad/modeling/src/geometries/geom3/type';
+import type { Geom3 } from '@jscad/modeling/src/geometries/types';
 import { boltCircleHoles } from './jscad-utils';
 
 export interface FlangeParams {
