@@ -71,7 +71,7 @@ const { def } = Astro.props;
   import { exportGroupTo3mf } from '../lib/viewer/threemf';
   import { detectFormat } from '../lib/viewer/format';
   import { convertDisplay } from '../lib/calculators/units';
-  import { createViewerScene } from '../lib/viewer/scene-setup';
+  import { createViewerScene, isWebGLAvailable, WEBGL_UNAVAILABLE_MESSAGE } from '../lib/viewer/scene-setup';
   import type { ParseRequest, ParseResponse } from '../lib/viewer/parse-worker';
   import type { OcctMesh } from '../lib/viewer/occt-types';
 
@@ -99,6 +99,16 @@ const { def } = Astro.props;
   }
 
   // ---- three.js scene (initializes immediately — cheap, no WASM involved) ----
+  // WebGL is required for the 3D stage. Check before three.js touches the
+  // canvas, so a browser that cannot provide a context gets an explanation
+  // instead of a blank canvas and an uncaught error.
+  if (!isWebGLAvailable()) {
+    errorEl.textContent = WEBGL_UNAVAILABLE_MESSAGE;
+    errorEl.hidden = false;
+    stageEl.hidden = true;
+    throw new Error('WebGL unavailable - 3D stage not started (message shown to the user).');
+  }
+
   const { scene, camera, renderer, controls, fitCameraToObject } = createViewerScene(canvas, stageEl);
 
   // ---- model state ----

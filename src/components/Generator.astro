@@ -57,7 +57,7 @@ const { def } = Astro.props;
 <script>
   import * as THREE from 'three';
   import { STLExporter } from 'three/addons/exporters/STLExporter.js';
-  import { createViewerScene } from '../lib/viewer/scene-setup';
+  import { createViewerScene, isWebGLAvailable, WEBGL_UNAVAILABLE_MESSAGE } from '../lib/viewer/scene-setup';
   import { geom3ToThreeGeometry } from '../lib/generators/jscad-utils';
   import { generatorFns } from '../lib/generators/generate';
   import type { GeneratorField } from '../lib/generators/registry';
@@ -72,6 +72,16 @@ const { def } = Astro.props;
   const permalinkBtn = root.querySelector<HTMLButtonElement>('[data-permalink]')!;
 
   const generate = generatorFns[slug];
+
+  // WebGL is required for the 3D stage. Check before three.js touches the
+  // canvas, so a browser that cannot provide a context gets an explanation
+  // instead of a blank canvas and an uncaught error.
+  if (!isWebGLAvailable()) {
+    errorEl.textContent = WEBGL_UNAVAILABLE_MESSAGE;
+    errorEl.hidden = false;
+    stageEl.hidden = true;
+    throw new Error('WebGL unavailable - 3D stage not started (message shown to the user).');
+  }
 
   const { scene, fitCameraToObject } = createViewerScene(canvas, stageEl);
 

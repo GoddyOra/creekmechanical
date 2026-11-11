@@ -12,6 +12,32 @@ export interface ViewerScene {
   fitCameraToObject: (object: THREE.Object3D, offset?: number) => void;
 }
 
+/**
+ * Can this browser give us a WebGL context at all?
+ *
+ * Not hypothetical: Chrome blocklists some GPUs and drivers, Firefox has
+ * `webgl.disabled`, and locked-down corporate builds often turn it off. Before
+ * this check, `new THREE.WebGLRenderer()` threw an uncaught error and left a
+ * dead page with a blank canvas and no explanation on every viewer, converter
+ * and generator page.
+ */
+export function isWebGLAvailable(): boolean {
+  try {
+    const probe = document.createElement('canvas');
+    return Boolean(
+      window.WebGLRenderingContext &&
+        (probe.getContext('webgl2') || probe.getContext('webgl'))
+    );
+  } catch {
+    return false;
+  }
+}
+
+export const WEBGL_UNAVAILABLE_MESSAGE =
+  'This tool needs WebGL to draw 3D geometry, and your browser could not provide it. ' +
+  'WebGL may be disabled in settings, or blocked for your graphics driver. ' +
+  'Try a different browser, or enable hardware acceleration, and reload the page.';
+
 export function createViewerScene(canvas: HTMLCanvasElement, stageEl: HTMLElement): ViewerScene {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xf7f8fa);
@@ -19,7 +45,13 @@ export function createViewerScene(canvas: HTMLCanvasElement, stageEl: HTMLElemen
   const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 10000);
   camera.position.set(150, 150, 150);
 
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  let renderer: THREE.WebGLRenderer;
+  try {
+    renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  } catch (cause) {
+    // Surfaced to the user by the caller; see WEBGL_UNAVAILABLE_MESSAGE.
+    throw new Error(WEBGL_UNAVAILABLE_MESSAGE, { cause });
+  }
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 
   const controls = new OrbitControls(camera, renderer.domElement);
