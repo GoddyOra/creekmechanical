@@ -997,6 +997,19 @@ main {
   padding-bottom: 0.75rem;
 }
 
+/* Solar results carry whole phrases, not a single number, so let them wrap. */
+.solar .result-value {
+  white-space: normal;
+  text-align: right;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.solar .result-label {
+  flex: 0 1 auto;
+  min-width: 6.5rem;
+}
+
 .solar-step {
   background: none;
   border: 1px solid var(--color-border);
