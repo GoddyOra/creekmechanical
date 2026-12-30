@@ -50,12 +50,12 @@ const { def } = Astro.props;
 </div>
 
 <script>
-  const root = document.querySelector('[data-ref-table]');
-  const table = root.querySelector('table');
-  const tbody = table.querySelector('tbody');
+  const root = document.querySelector<HTMLElement>('[data-ref-table]')!;
+  const table = root.querySelector('table')!;
+  const tbody = table.querySelector('tbody')!;
   const headers = Array.from(table.querySelectorAll('th'));
-  const filterInput = root.querySelector('[data-filter]');
-  const emptyMsg = root.querySelector('[data-empty]');
+  const filterInput = root.querySelector<HTMLInputElement>('[data-filter]')!;
+  const emptyMsg = root.querySelector<HTMLElement>('[data-empty]')!;
 
   let sortState = { columnIndex: -1, direction: 1 };
 
@@ -63,19 +63,19 @@ const { def } = Astro.props;
     const query = filterInput.value.trim().toLowerCase();
     let visibleCount = 0;
     for (const row of tbody.querySelectorAll('tr')) {
-      const match = !query || row.textContent.toLowerCase().includes(query);
+      const match = !query || row.textContent!.toLowerCase().includes(query);
       row.hidden = !match;
       if (match) visibleCount++;
     }
     emptyMsg.hidden = visibleCount > 0;
   }
 
-  function sortByColumn(index, numeric) {
+  function sortByColumn(index: number, numeric: boolean) {
     const rows = Array.from(tbody.querySelectorAll('tr'));
     const direction = sortState.columnIndex === index ? -sortState.direction : 1;
     rows.sort((a, b) => {
-      const aText = a.children[index].textContent.trim();
-      const bText = b.children[index].textContent.trim();
+      const aText = a.children[index].textContent!.trim();
+      const bText = b.children[index].textContent!.trim();
       if (numeric) {
         const aNum = parseFloat(aText.replace(/[^0-9.\-]/g, ''));
         const bNum = parseFloat(bText.replace(/[^0-9.\-]/g, ''));
@@ -88,7 +88,7 @@ const { def } = Astro.props;
     for (const row of rows) tbody.appendChild(row);
     sortState = { columnIndex: index, direction };
     headers.forEach((th, i) => {
-      const indicator = th.querySelector('.sort-indicator');
+      const indicator = th.querySelector('.sort-indicator')!;
       indicator.textContent = i === index ? (direction === 1 ? ' ▲' : ' ▼') : '';
     });
   }
@@ -107,19 +107,19 @@ const { def } = Astro.props;
 
   filterInput.addEventListener('input', applyFilter);
 
-  root.querySelector('[data-copy]').addEventListener('click', async (e) => {
+  root.querySelector<HTMLButtonElement>('[data-copy]')!.addEventListener('click', async (e) => {
     const cols = headers.map((th) => {
-      const clone = th.cloneNode(true);
+      const clone = th.cloneNode(true) as HTMLElement;
       clone.querySelector('.sort-indicator')?.remove();
-      return clone.textContent.trim();
+      return clone.textContent!.trim();
     });
     const lines = [cols.join('\t')];
     for (const row of tbody.querySelectorAll('tr')) {
       if (row.hidden) continue;
-      const cells = Array.from(row.children).map((td) => td.textContent.trim());
+      const cells = Array.from(row.children).map((td) => td.textContent!.trim());
       lines.push(cells.join('\t'));
     }
-    const btn = e.currentTarget;
+    const btn = e.currentTarget as HTMLButtonElement;
     try {
       await navigator.clipboard.writeText(lines.join('\n'));
       const original = btn.textContent;
@@ -132,7 +132,7 @@ const { def } = Astro.props;
     }
   });
 
-  root.querySelector('[data-print]').addEventListener('click', () => {
+  root.querySelector('[data-print]')!.addEventListener('click', () => {
     window.print();
   });
 </script>

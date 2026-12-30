@@ -62,7 +62,7 @@ describe('PV string selection — engineering constraints', () => {
   });
 
   test('the 245 V operating maximum governs, not the 250 V absolute maximum', () => {
-    // At -45 °C, 4S reaches 238 V. A 61.5 V cold panel puts 4S at 246 V: under 250, over 245.
+    // Pick a panel that puts 4S at 246 V when cold: under 250, over 245.
     const voc = 246 / 4 / (1 + 0.00275 * 25);
     const { array } = computeSizing(loadFor(8), S({ panelVoc: voc }));
     assert.equal(array.stringVocLimit, 245);

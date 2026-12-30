@@ -74,7 +74,7 @@ ${triangleLines.join('\n')}
 `;
 }
 
-export function exportGroupTo3mf(group: THREE.Object3D): Uint8Array {
+export function exportGroupTo3mf(group: THREE.Object3D): Uint8Array<ArrayBuffer> {
   const encoder = new TextEncoder();
   const modelXml = buildModelXml(group);
 

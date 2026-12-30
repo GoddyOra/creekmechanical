@@ -76,22 +76,23 @@ const { def } = Astro.props;
 
 <script>
   import { formulas } from '../lib/calculators/formulas';
-  import { toSI, fromSI, unitSymbol, convertDisplay } from '../lib/calculators/units';
+  import { toSI, fromSI, unitSymbol, convertDisplay, type UnitSystem } from '../lib/calculators/units';
+  import type { CalculatorField, CalculatorResult } from '../lib/calculators/registry';
 
-  const root = document.querySelector('[data-calculator]');
-  const slug = root.dataset.slug;
-  const fields = JSON.parse(root.dataset.fields);
-  const results = JSON.parse(root.dataset.results);
-  let system = 'metric';
+  const root = document.querySelector<HTMLElement>('[data-calculator]')!;
+  const slug = root.dataset.slug!;
+  const fields: CalculatorField[] = JSON.parse(root.dataset.fields!);
+  const results: CalculatorResult[] = JSON.parse(root.dataset.results!);
+  let system: UnitSystem = 'metric';
 
-  function fmt(v) {
+  function fmt(v: number) {
     if (!Number.isFinite(v)) return '—';
     if (v !== 0 && (Math.abs(v) >= 100000 || Math.abs(v) < 0.001)) return v.toExponential(3);
     return Number(v.toPrecision(5)).toString();
   }
 
-  function getInputEl(id) {
-    return root.querySelector(`[data-field="${id}"]`);
+  function getInputEl(id: string) {
+    return root.querySelector<HTMLInputElement | HTMLSelectElement>(`[data-field="${id}"]`)!;
   }
 
   function updateUnitLabels() {
@@ -107,7 +108,7 @@ const { def } = Astro.props;
   }
 
   function readInputs() {
-    const raw = {};
+    const raw: Record<string, number> = {};
     for (const f of fields) {
       const el = getInputEl(f.id);
       raw[f.id] = parseFloat(el.value);
@@ -115,7 +116,7 @@ const { def } = Astro.props;
     return raw;
   }
 
-  function updatePermalink(raw) {
+  function updatePermalink(raw: Record<string, number>) {
     const params = new URLSearchParams();
     params.set('system', system);
     for (const [id, value] of Object.entries(raw)) {
@@ -127,13 +128,13 @@ const { def } = Astro.props;
 
   function recompute() {
     const raw = readInputs();
-    const inputsSI = {};
+    const inputsSI: Record<string, number> = {};
     for (const f of fields) {
       inputsSI[f.id] = toSI(f.kind, system, raw[f.id]);
     }
 
     const hasInvalid = Object.values(raw).some((v) => !Number.isFinite(v));
-    const stepsList = root.querySelector('[data-steps]');
+    const stepsList = root.querySelector<HTMLElement>('[data-steps]')!;
 
     if (hasInvalid) {
       for (const r of results) {
@@ -161,17 +162,17 @@ const { def } = Astro.props;
     updatePermalink(raw);
   }
 
-  function setSystem(next) {
+  function setSystem(next: UnitSystem) {
     if (next === system) return;
     const raw = readInputs();
     for (const f of fields) {
       if (f.type === 'select' || f.kind === 'none') continue;
       const el = getInputEl(f.id);
       const converted = convertDisplay(f.kind, system, next, raw[f.id]);
-      el.value = Number.isFinite(converted) ? Number(converted.toPrecision(6)) : el.value;
+      el.value = Number.isFinite(converted) ? String(Number(converted.toPrecision(6))) : el.value;
     }
     system = next;
-    for (const btn of root.querySelectorAll('[data-system-btn]')) {
+    for (const btn of root.querySelectorAll<HTMLElement>('[data-system-btn]')) {
       const active = btn.dataset.systemBtn === system;
       btn.classList.toggle('active', active);
       btn.setAttribute('aria-pressed', String(active));
@@ -185,7 +186,7 @@ const { def } = Astro.props;
     const urlSystem = params.get('system');
     if (urlSystem === 'metric' || urlSystem === 'imperial') {
       system = urlSystem;
-      for (const btn of root.querySelectorAll('[data-system-btn]')) {
+      for (const btn of root.querySelectorAll<HTMLElement>('[data-system-btn]')) {
         const active = btn.dataset.systemBtn === system;
         btn.classList.toggle('active', active);
         btn.setAttribute('aria-pressed', String(active));
@@ -195,12 +196,12 @@ const { def } = Astro.props;
       const value = params.get(f.id);
       if (value === null) continue;
       const num = parseFloat(value);
-      if (Number.isFinite(num)) getInputEl(f.id).value = num;
+      if (Number.isFinite(num)) getInputEl(f.id).value = String(num);
     }
   }
 
-  root.querySelectorAll('[data-system-btn]').forEach((btn) => {
-    btn.addEventListener('click', () => setSystem(btn.dataset.systemBtn));
+  root.querySelectorAll<HTMLElement>('[data-system-btn]').forEach((btn) => {
+    btn.addEventListener('click', () => setSystem(btn.dataset.systemBtn as UnitSystem));
   });
 
   root.querySelectorAll('[data-field]').forEach((el) => {
@@ -208,7 +209,7 @@ const { def } = Astro.props;
     el.addEventListener('change', recompute);
   });
 
-  const permalinkBtn = root.querySelector('[data-permalink]');
+  const permalinkBtn = root.querySelector<HTMLButtonElement>('[data-permalink]')!;
   permalinkBtn.addEventListener('click', async () => {
     try {
       await navigator.clipboard.writeText(location.href);

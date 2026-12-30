@@ -109,7 +109,7 @@ const { def } = Astro.props;
     throw new Error('WebGL unavailable - 3D stage not started (message shown to the user).');
   }
 
-  const { scene, camera, renderer, controls, fitCameraToObject } = createViewerScene(canvas, stageEl);
+  const { scene, camera, renderer, fitCameraToObject } = createViewerScene(canvas, stageEl);
 
   // ---- model state ----
   let currentGroup: THREE.Group | null = null;
@@ -369,7 +369,7 @@ const { def } = Astro.props;
       if (!currentGroup) return;
       const format = btn.dataset.export;
       if (format === 'stl') {
-        const data = new STLExporter().parse(currentGroup, { binary: true }) as ArrayBuffer;
+        const data = new STLExporter().parse(currentGroup, { binary: true }) as unknown as DataView<ArrayBuffer>;
         downloadBlob(data, 'model/stl', 'stl');
       } else if (format === 'obj') {
         const data = new OBJExporter().parse(currentGroup);

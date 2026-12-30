@@ -74,7 +74,7 @@ class ByteWriter {
     return this.length;
   }
 
-  toUint8Array(): Uint8Array {
+  toUint8Array(): Uint8Array<ArrayBuffer> {
     const out = new Uint8Array(this.length);
     let pos = 0;
     for (const chunk of this.chunks) {
@@ -85,7 +85,7 @@ class ByteWriter {
   }
 }
 
-export function createZipStore(entries: ZipEntry[]): Uint8Array {
+export function createZipStore(entries: ZipEntry[]): Uint8Array<ArrayBuffer> {
   const encoder = new TextEncoder();
   const writer = new ByteWriter();
   const now = new Date();

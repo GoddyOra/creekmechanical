@@ -161,7 +161,7 @@ const { def } = Astro.props;
 
   downloadBtn.addEventListener('click', () => {
     if (!currentMesh) return;
-    const data = new STLExporter().parse(currentMesh, { binary: true }) as ArrayBuffer;
+    const data = new STLExporter().parse(currentMesh, { binary: true }) as unknown as DataView<ArrayBuffer>;
     const blob = new Blob([data], { type: 'model/stl' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
