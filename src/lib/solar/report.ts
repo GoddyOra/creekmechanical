@@ -54,7 +54,8 @@ export function formatSolarReport(
   out.push('--- SYSTEM SIZING ---');
   out.push(line('  Inverter', `${(sizing.inverter.ratedWatts / 1000).toFixed(1)} kW ${sizing.inverter.acPhases === 3 ? 'three-phase' : 'single-phase'}, ${sizing.battery.busVolts.toFixed(0)} V bus (set by ${sizing.inverter.governedBy})`));
   out.push(line('  Battery bank', `${(sizing.battery.installedWh / 1000).toFixed(1)} kWh (${(sizing.battery.bankNameplateWh / 1000).toFixed(1)} needed) — ${sizing.battery.unitCount} x ${settings.batteryUnitVolts} V ${settings.batteryUnitAh} Ah (${sizing.battery.seriesCount}S x ${sizing.battery.parallelStrings}P)`));
-  out.push(line('  PV array', `${(sizing.array.arrayWatts / 1000).toFixed(2)} kWp — ${sizing.array.panelCount} x ${settings.panelWatts} W (${sizing.array.seriesPerString}S x ${sizing.array.parallelStrings}P)`));
+  out.push(line('  PV array', `${(sizing.array.arrayWatts / 1000).toFixed(2)} kWp — ${sizing.array.panelCount} x ${settings.panelWatts} W (${sizing.array.seriesPerString}S x ${sizing.array.parallelStrings}P, ${sizing.array.requiredPanelCount} needed)`));
+  out.push(line('  PV string voltage', `${sizing.array.stringVocCold.toFixed(0)} V open-circuit at ${settings.minModuleTempC} C (limit ${sizing.array.stringVocLimit.toFixed(0)} V); ${sizing.array.stringVmpHot.toFixed(0)} V working at ${settings.maxModuleTempC} C`));
   out.push(line('  Charge controller', `${sizing.controller.unitCount} x ${sizing.controller.ratedAmps} A ${sizing.controller.type}`));
   out.push(line('  Surge protection', `${sizing.spd.type}, ${sizing.spd.kA} kA — ${sizing.spd.dcVolts} V DC / ${sizing.spd.acVolts} V AC`));
   out.push('');

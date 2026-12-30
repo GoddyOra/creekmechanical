@@ -70,7 +70,9 @@ describe('Course class example — original whiteboard photos', () => {
     const r = computeSizing(CLASS_EXAMPLE, S());
     close(r.battery.bankNameplateWh / 1000, 120.667, 0.01, 'lithium: 108.6 / 0.9 (board: 120 kWh)');
     close(r.array.exactPanelCount, 94.93, 0.01, 'exact panel count');
-    assert.equal(r.array.panelCount, 95, 'round UP — the board rounds 94.41 down to 94');
+    assert.equal(r.array.requiredPanelCount, 95, 'round UP — the board rounds 94.41 down to 94');
+    assert.equal(r.array.panelCount, 96, '95 only divides into 5-panel strings, too short for the HV window; 12S × 8P is the next whole array');
+    assert.equal(`${r.array.seriesPerString}S × ${r.array.parallelStrings}P`, '12S × 8P');
     const leadAcid = computeSizing(CLASS_EXAMPLE, S({ depthOfDischarge: 0.5, batteryChemistry: 'lead-acid', systemVoltage: '48' }));
     close(leadAcid.battery.bankNameplateWh / 2400, 90.5, 0.01, 'bare division');
     assert.equal(leadAcid.battery.unitCount, 92, '23 strings of 4 on a 48 V bank — the board is right');
@@ -201,13 +203,13 @@ describe('Stage 3 — PV array', () => {
   test('550 W panels: 95, not the 94 the board prints', () => {
     const r = computeSizing(BOARD, S({ energySafetyFactor: 1, peakSunHours: 4, performanceRatio: 0.65, arrayFoS: 1.25, panelWatts: 550 }));
     close(r.array.exactPanelCount, 94.946, 0.01, 'exact count');
-    assert.equal(r.array.panelCount, 95, 'the board pre-rounds 120.687 kWh to 120 before dividing');
+    assert.equal(r.array.requiredPanelCount, 95, 'the board pre-rounds 120.687 kWh to 120 before dividing');
   });
 
   test('650 W panels: 81, not the 80 the board prints', () => {
     const r = computeSizing(BOARD, S({ energySafetyFactor: 1, peakSunHours: 4, performanceRatio: 0.65, arrayFoS: 1.25, panelWatts: 650 }));
     close(r.array.exactPanelCount, 80.339, 0.01, 'exact count');
-    assert.equal(r.array.panelCount, 81);
+    assert.equal(r.array.requiredPanelCount, 81);
   });
 
   test('Leonics cross-check reproduces its own worked example (4 modules)', () => {

@@ -258,7 +258,12 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     { key: 'peakSunHours', label: 'Peak sun hours', unit: 'h/day', step: 0.1, min: 0, hint: 'Annual average for your site. Nigeria is roughly 4–5.5.' },
     { key: 'panelWatts', label: 'Panel rating', unit: 'W', step: 10, min: 1 },
     { key: 'panelVoc', label: 'Panel Voc', unit: 'V', step: 0.1, min: 1 },
+    { key: 'panelVmp', label: 'Panel Vmp', unit: 'V', step: 0.01, min: 0.5 },
     { key: 'panelIsc', label: 'Panel Isc', unit: 'A', step: 0.1, min: 0.1 },
+    { key: 'panelVocTempCoeff', label: 'Voc temperature coefficient', unit: '%/°C', step: 0.005, max: 0, hint: 'On the panel datasheet, as a negative number. Cold panels make more voltage.' },
+    { key: 'panelVmpTempCoeff', label: 'Vmp temperature coefficient', unit: '%/°C', step: 0.005, max: 0, hint: 'Use the Pmax coefficient if the datasheet gives no Vmp figure.' },
+    { key: 'minModuleTempC', label: 'Coldest panel temperature', unit: '°C', step: 1, max: 25, hint: 'Sets the highest string voltage, at sunrise on the coldest day.' },
+    { key: 'maxModuleTempC', label: 'Hottest panel temperature', unit: '°C', step: 1, min: 25, hint: 'Sets the lowest string voltage. Panels run 25–35 °C above the air.' },
     { key: 'arrayPreset', label: 'Array method', options: [
       { value: 'whiteboard', label: 'Course (PR 0.65)' },
       { value: 'whatsapp', label: 'Simplified (PR 1.0)' },
@@ -302,7 +307,9 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     { key: 'nightFraction', label: 'Fraction drawn from battery', step: 0.05, min: 0, max: 1, hint: 'Course whiteboard: 1.0 (full day). The WhatsApp card uses 0.7 with a 1.15 loss factor.' },
     { key: 'lossFactor', label: 'Storage loss factor', step: 0.01, min: 1, hint: 'Course whiteboard: 1.0. WhatsApp card: 1.15.' },
     { key: 'controllerMaxPvVolts', label: 'Controller max PV volts', unit: 'V', step: 50, min: 50 },
+    { key: 'controllerMaxPvIsc', label: 'Controller max PV short-circuit current', unit: 'A', step: 5, min: 1, hint: 'Per controller. Victron 250/100: 70 A. Extra strings are shared across more controllers.' },
     { key: 'hvControllerMaxPvVolts', label: 'HV inverter max PV volts', unit: 'V', step: 50, min: 50, hint: 'Used only on a high-voltage system, to string the same panels longer.' },
+    { key: 'hvControllerMinPvVolts', label: 'HV inverter min PV volts', unit: 'V', step: 10, min: 12, hint: 'Lowest MPPT voltage. 200 V is a typical starting point; check your inverter.' },
     { key: 'acVolts', label: 'Mains voltage', unit: 'V', step: 10, min: 100 },
     { key: 'dcDropLimit', label: 'DC volt-drop limit', percent: true, step: 0.005, min: 0.005 },
     { key: 'acDropLimit', label: 'AC volt-drop limit', percent: true, step: 0.005, min: 0.005 },
@@ -682,7 +689,7 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     sizingResults.hidden = false;
     set('[data-r-inverter]', `${(result.inverter.ratedWatts / 1000).toFixed(1)} kW, ${result.inverter.acPhases === 3 ? 'three-phase' : 'single-phase'}, on a ${result.battery.busVolts.toFixed(0)} V battery bus — set by ${result.inverter.governedBy === 'class-total' ? 'grand total power' : result.inverter.governedBy}`);
     set('[data-r-battery]', `${(result.battery.installedWh / 1000).toFixed(1)} kWh installed (${(result.battery.bankNameplateWh / 1000).toFixed(1)} kWh needed) — ${result.battery.unitCount} × ${settings.batteryUnitVolts} V ${settings.batteryUnitAh} Ah (${result.battery.seriesCount}S × ${result.battery.parallelStrings}P)`);
-    set('[data-r-array]', `${(result.array.arrayWatts / 1000).toFixed(2)} kWp — ${result.array.panelCount} × ${settings.panelWatts} W (${result.array.seriesPerString}S × ${result.array.parallelStrings}P, string Voc ${result.array.stringVoc.toFixed(0)} V)`);
+    set('[data-r-array]', `${(result.array.arrayWatts / 1000).toFixed(2)} kWp — ${result.array.panelCount} × ${settings.panelWatts} W (${result.array.seriesPerString}S × ${result.array.parallelStrings}P${result.array.panelCount > result.array.requiredPanelCount ? `; ${result.array.requiredPanelCount} needed, rounded up to whole strings` : ''}). String Voc ${result.array.stringVocCold.toFixed(0)} V at ${settings.minModuleTempC} °C, limit ${result.array.stringVocLimit.toFixed(0)} V`);
     set('[data-r-controller]', `${result.controller.unitCount > 1 ? `${result.controller.unitCount} × ` : ''}${result.controller.ratedAmps} A ${result.controller.type} — ${result.controller.exactAmps.toFixed(1)} A calculated`);
     set('[data-r-spd]', `${result.spd.type}, ${result.spd.kA} kA — ${result.spd.dcVolts} V DC / ${result.spd.acVolts} V AC`);
 

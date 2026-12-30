@@ -106,17 +106,29 @@ export interface SizingSettings {
   peakSunHours: number;
   /** Rated watts of one panel. Default 550 W per the course example. */
   panelWatts: number;
-  /** Open-circuit volts of one panel, for string and SPD limits. */
+  /** Open-circuit volts of one panel at 25 °C, for string and SPD limits. */
   panelVoc: number;
+  /** Maximum-power volts of one panel at 25 °C, for the charging check. */
+  panelVmp: number;
   /** Short-circuit amps of one panel, for PWM and breaker sizing. */
   panelIsc: number;
+  /** Voc temperature coefficient, % per °C (negative: colder is higher). */
+  panelVocTempCoeff: number;
+  /** Vmp temperature coefficient, % per °C. Approximated by the Pmax figure. */
+  panelVmpTempCoeff: number;
+  /** Coldest module temperature at the site, °C — sets the highest Voc. */
+  minModuleTempC: number;
+  /** Hottest module temperature at the site, °C — sets the lowest Vmp. */
+  maxModuleTempC: number;
 
-  /** Max PV input volts of the chosen controller (12/24/48 V systems). */
+  /** Absolute max PV input volts of the controller (12/24/48 V systems). */
   controllerMaxPvVolts: number;
+  /** Max PV short-circuit amps one controller accepts. */
+  controllerMaxPvIsc: number;
   /** Max PV input volts of a high-voltage hybrid inverter's MPPT. */
   hvControllerMaxPvVolts: number;
-  /** Fraction of controller max PV volts a string may reach. Card: 20% margin. */
-  stringVoltageMargin: number;
+  /** Lowest PV volts at which that MPPT works; check the inverter's sheet. */
+  hvControllerMinPvVolts: number;
 
   /** Allowed voltage drop, DC side. Card: 3%. */
   dcDropLimit: number;
@@ -160,12 +172,20 @@ export const DEFAULT_SETTINGS: SizingSettings = {
   arrayPreset: 'whiteboard',
   peakSunHours: 4,
   panelWatts: 550,
-  panelVoc: 49,
+  // JA Solar JAM72S30-550/MR.
+  panelVoc: 49.9,
+  panelVmp: 41.96,
   panelIsc: 14,
+  panelVocTempCoeff: -0.275,
+  panelVmpTempCoeff: -0.35,
+  minModuleTempC: 0,
+  maxModuleTempC: 70,
 
+  // Victron SmartSolar MPPT 250/100: 250 V absolute max, 70 A max PV Isc.
   controllerMaxPvVolts: 250,
+  controllerMaxPvIsc: 70,
   hvControllerMaxPvVolts: 800,
-  stringVoltageMargin: 0.8,
+  hvControllerMinPvVolts: 200,
 
   dcDropLimit: 0.03,
   acDropLimit: 0.05,
@@ -499,24 +519,79 @@ export function sizeBattery(audit: LoadAudit, settings: SizingSettings, systemVo
 // Stage 3 — PV array
 // ---------------------------------------------------------------------------
 
+/**
+ * An MPPT stops operating slightly below the voltage that destroys it. Victron
+ * rates the 250/100 at 250 V absolute maximum and 245 V start-up/operating
+ * maximum (and the 150 V models at 145 V), so strings stay under the lower one.
+ */
+export const PV_OPERATING_HEADROOM_VOLTS = 5;
+/** Absorption voltage over nominal: 14.4 / 28.8 / 57.6 V on 12 / 24 / 48 V. */
+export const CHARGE_VOLTS_RATIO = 1.2;
+/** Victron: PV must exceed battery volts by 5 V to start, then by 1 V to run. */
+export const MPPT_START_HEADROOM_VOLTS = 5;
+export const MPPT_RUN_HEADROOM_VOLTS = 1;
+
+const STC_TEMP_C = 25;
+
+/** A panel voltage corrected from 25 °C to `tempC`; coefficient in % per °C. */
+export function voltsAtTemp(stcVolts: number, coeffPercent: number, tempC: number): number {
+  return stcVolts * (1 + (coeffPercent / 100) * (tempC - STC_TEMP_C));
+}
+
+/** The electrical window every string has to fit inside. */
+export interface StringLimits {
+  /** Controller's absolute maximum PV volts. */
+  maxPvVolts: number;
+  /** Volts a string must still make at Vmp on the hottest day. */
+  minRunVolts: number;
+  /** Open-circuit volts the controller needs before it starts. */
+  minStartVolts: number;
+}
+
+export function stringLimits(settings: SizingSettings, systemVolts: SystemVolts): StringLimits {
+  if (systemVolts === HV_BUS_VOLTS) {
+    // An HV hybrid's MPPT has its own window, independent of battery volts.
+    return {
+      maxPvVolts: settings.hvControllerMaxPvVolts,
+      minRunVolts: settings.hvControllerMinPvVolts,
+      minStartVolts: settings.hvControllerMinPvVolts,
+    };
+  }
+  const chargeVolts = systemVolts * CHARGE_VOLTS_RATIO;
+  return {
+    maxPvVolts: settings.controllerMaxPvVolts,
+    minRunVolts: chargeVolts + MPPT_RUN_HEADROOM_VOLTS,
+    minStartVolts: chargeVolts + MPPT_START_HEADROOM_VOLTS,
+  };
+}
+
 export interface ArrayResult {
   effectiveFoS: number;
   effectivePR: number;
   exactPanelCount: number;
+  /** Fewest panels that meet the energy requirement, before stringing. */
+  requiredPanelCount: number;
+  /** Panels actually installed: always seriesPerString x parallelStrings. */
   panelCount: number;
+  /** Rated watts of the INSTALLED panels. */
   arrayWatts: number;
   seriesPerString: number;
   parallelStrings: number;
+  /** String Voc at 25 °C. */
   stringVoc: number;
+  /** String Voc at the coldest module temperature — the one that matters. */
+  stringVocCold: number;
   stringVocLimit: number;
   stringVocOk: boolean;
+  /** String Vmp at the hottest module temperature. */
+  stringVmpHot: number;
+  /** Volts the string must hold at stringVmpHot to keep charging. */
+  minChargeVolts: number;
+  chargeVoltageOk: boolean;
 }
 
-export function sizeArray(
-  audit: LoadAudit,
-  settings: SizingSettings,
-  maxPvVolts: number = settings.controllerMaxPvVolts
-): ArrayResult {
+/** Array method constants, and the panel count the energy demand calls for. */
+export function requiredPanels(audit: LoadAudit, settings: SizingSettings) {
   // All three source methods are the same formula with different constants;
   // see discrepancy 1 in the plan.
   const effectiveFoS = settings.arrayPreset === 'leonics' ? 1.3 : settings.arrayFoS;
@@ -527,25 +602,77 @@ export function sizeArray(
   // buffered design energy, so it is used directly without the board's
   // intermediate rounding.
   const exactPanelCount = denominator > 0 ? (audit.designEnergyWh * effectiveFoS) / denominator : 0;
-  const panelCount = Math.max(1, Math.ceil(exactPanelCount));
-
-  const stringVocLimit = maxPvVolts * settings.stringVoltageMargin;
-  const maxSeries = Math.max(1, Math.floor(stringVocLimit / settings.panelVoc));
-  const seriesPerString = Math.min(panelCount, maxSeries);
-  const parallelStrings = Math.ceil(panelCount / seriesPerString);
-  const stringVoc = seriesPerString * settings.panelVoc;
-
   return {
     effectiveFoS,
     effectivePR,
     exactPanelCount,
+    requiredPanelCount: Math.max(1, Math.ceil(exactPanelCount)),
+  };
+}
+
+/**
+ * Choose the series-parallel arrangement:
+ *
+ *   1. reject string lengths outside the controller's voltage window — cold
+ *      Voc above its operating maximum, or too little voltage to charge;
+ *   2. install the fewest panels that still meet the requirement;
+ *   3. on a tie, use the fewest parallel strings.
+ *
+ * Temperature correction REPLACES the course card's flat 20% voltage margin.
+ * Applying both would count the same cold-weather rise twice.
+ *
+ * The PV current limit is per controller, so `sizeController` meets it by
+ * sharing strings between units rather than by rejecting an arrangement here.
+ */
+export function sizeArray(audit: LoadAudit, settings: SizingSettings, limits: StringLimits): ArrayResult {
+  const required = requiredPanels(audit, settings);
+  const { requiredPanelCount } = required;
+
+  const vocCold = Math.max(
+    settings.panelVoc,
+    voltsAtTemp(settings.panelVoc, settings.panelVocTempCoeff, settings.minModuleTempC)
+  );
+  const vmpHot = Math.min(
+    settings.panelVmp,
+    voltsAtTemp(settings.panelVmp, settings.panelVmpTempCoeff, settings.maxModuleTempC)
+  );
+  const stringVocLimit = limits.maxPvVolts - PV_OPERATING_HEADROOM_VOLTS;
+
+  const vocOk = (series: number) => series * vocCold <= stringVocLimit + 1e-9;
+  const chargeOk = (series: number) =>
+    series * vmpHot >= limits.minRunVolts - 1e-9 && series * settings.panelVoc >= limits.minStartVolts - 1e-9;
+
+  const longest = Math.max(1, Math.floor(stringVocLimit / vocCold + 1e-9));
+  // If nothing fits the window, fall back to the longest string that is safe
+  // on voltage; the flags below make computeSizing warn about it.
+  let seriesPerString = longest;
+  let parallelStrings = Math.ceil(requiredPanelCount / longest);
+  let best = Infinity;
+  for (let series = 1; series <= longest; series++) {
+    if (!vocOk(series) || !chargeOk(series)) continue;
+    const parallel = Math.ceil(requiredPanelCount / series);
+    const installed = series * parallel;
+    if (installed < best || (installed === best && parallel < parallelStrings)) {
+      best = installed;
+      seriesPerString = series;
+      parallelStrings = parallel;
+    }
+  }
+
+  const panelCount = seriesPerString * parallelStrings;
+  return {
+    ...required,
     panelCount,
     arrayWatts: panelCount * settings.panelWatts,
     seriesPerString,
     parallelStrings,
-    stringVoc,
+    stringVoc: seriesPerString * settings.panelVoc,
+    stringVocCold: seriesPerString * vocCold,
     stringVocLimit,
-    stringVocOk: stringVoc <= stringVocLimit + 1e-9,
+    stringVocOk: vocOk(seriesPerString),
+    stringVmpHot: seriesPerString * vmpHot,
+    minChargeVolts: limits.minRunVolts,
+    chargeVoltageOk: chargeOk(seriesPerString),
   };
 }
 
@@ -570,7 +697,17 @@ export interface ControllerResult {
   stringsPerController: number;
 }
 
-export function sizeController(array: ArrayResult, settings: SizingSettings, systemVolts: number): ControllerResult {
+/**
+ * `maxPvIsc` is the PV short-circuit current one controller accepts. An HV
+ * hybrid inverter spreads strings over several built-in MPPT inputs, so the
+ * caller leaves it unlimited there.
+ */
+export function sizeController(
+  array: ArrayResult,
+  settings: SizingSettings,
+  systemVolts: number,
+  maxPvIsc: number = Infinity
+): ControllerResult {
   const useMppt = array.arrayWatts > 1000 || systemVolts >= 48;
   const arrayIsc = array.parallelStrings * settings.panelIsc;
 
@@ -579,20 +716,24 @@ export function sizeController(array: ArrayResult, settings: SizingSettings, sys
     : arrayIsc * 1.25;
 
   const maxUnit = CONTROLLER_SIZES_A[CONTROLLER_SIZES_A.length - 1];
-  const unitCount = Math.max(1, Math.ceil(exactAmps / maxUnit));
+  const unitsForOutput = Math.max(1, Math.ceil(exactAmps / maxUnit));
+  const stringsPerUnit = Math.max(1, Math.floor(maxPvIsc / settings.panelIsc + 1e-9));
+  const unitsForPvIsc = useMppt ? Math.ceil(array.parallelStrings / stringsPerUnit) : 1;
+  const unitCount = Math.max(unitsForOutput, unitsForPvIsc);
   const ratedAmps = roundUpTo(exactAmps / unitCount, CONTROLLER_SIZES_A);
 
   const base = useMppt
     ? `Array is ${array.arrayWatts >= 1000 ? 'over 1 kW' : `on a ${systemVolts} V bank`} — MPPT is 95-98% efficient against 70-75% for PWM.`
     : 'Small array on a low-voltage bank — PWM is adequate and cheaper.';
 
+  const splitReason = unitsForPvIsc > unitsForOutput
+    ? `${array.parallelStrings} parallel strings can deliver ${arrayIsc.toFixed(0)} A of short-circuit current, over the ${maxPvIsc.toFixed(0)} A one controller accepts, so the array splits across ${unitCount} controllers.`
+    : `${exactAmps.toFixed(0)} A exceeds the largest single ${maxUnit} A unit, so the array splits across ${unitCount} controllers.`;
+
   return {
     stringsPerController: Math.ceil(array.parallelStrings / unitCount),
     type: useMppt ? 'MPPT' : 'PWM',
-    reason:
-      unitCount > 1
-        ? `${base} ${exactAmps.toFixed(0)} A exceeds the largest single ${maxUnit} A unit, so the array splits across ${unitCount} controllers.`
-        : base,
+    reason: unitCount > 1 ? `${base} ${splitReason}` : base,
     exactAmps,
     ratedAmps,
     unitCount,
@@ -857,9 +998,21 @@ export function sanitizeSettings(input: SizingSettings): { settings: SizingSetti
   fix('panelWatts', 1, 2000, 'Panel rating');
   fix('panelVoc', 1, 500, 'Panel Voc');
   fix('panelIsc', 0.1, 100, 'Panel Isc');
+  fix('panelVmp', 0.5, 500, 'Panel Vmp');
+  if (s.panelVmp >= s.panelVoc) {
+    // Vmp is always below Voc; the usual cause is changing one and not the other.
+    const typical = s.panelVoc * 0.84;
+    warnings.push(`Panel Vmp was ${s.panelVmp} V, which is not below the panel's ${s.panelVoc} V Voc — using ${typical.toFixed(1)} V.`);
+    s.panelVmp = typical;
+  }
+  fix('panelVocTempCoeff', -1, 0, 'Panel Voc temperature coefficient');
+  fix('panelVmpTempCoeff', -1, 0, 'Panel Vmp temperature coefficient');
+  fix('minModuleTempC', -60, 25, 'Minimum module temperature');
+  fix('maxModuleTempC', 25, 100, 'Maximum module temperature');
   fix('controllerMaxPvVolts', 12, 2000, 'Controller max PV volts');
   fix('hvControllerMaxPvVolts', 12, 2000, 'HV controller max PV volts');
-  fix('stringVoltageMargin', 0.1, 1, 'String voltage margin');
+  fix('controllerMaxPvIsc', 1, 2000, 'Controller max PV short-circuit current');
+  fix('hvControllerMinPvVolts', 12, 2000, 'HV controller min PV volts');
   fix('dcDropLimit', 0.001, 0.2, 'DC volt-drop limit');
   fix('acDropLimit', 0.001, 0.2, 'AC volt-drop limit');
   fix('acVolts', 50, 1000, 'Mains voltage');
@@ -890,16 +1043,17 @@ export function computeSizing(lines: LoadLine[], rawSettings: SizingSettings): S
     surge: Number.isFinite(l.surge) ? Math.min(Math.max(1, l.surge), 20) : 1,
   }));
   const audit = auditLoads(lines2, settings);
-  // Array first: its panel count depends only on energy, and its size feeds
-  // the system voltage decision inside sizeInverter. A high-voltage system
-  // then re-strings the same panels for an HV MPPT's wider voltage window.
-  const arrayLv = sizeArray(audit, settings);
-  const inverter = sizeInverter(audit, settings, arrayLv.arrayWatts);
+  // The required panel count depends only on energy, and feeds the system
+  // voltage decision inside sizeInverter. Stringing needs that voltage, so it
+  // comes after.
+  const requiredArrayWatts = requiredPanels(audit, settings).requiredPanelCount * settings.panelWatts;
+  const inverter = sizeInverter(audit, settings, requiredArrayWatts);
   const hv = inverter.systemVolts === HV_BUS_VOLTS;
-  const array = hv ? sizeArray(audit, settings, settings.hvControllerMaxPvVolts) : arrayLv;
+  const limits = stringLimits(settings, inverter.systemVolts);
+  const array = sizeArray(audit, settings, limits);
   const battery = sizeBattery(audit, settings, inverter.systemVolts);
   const busVolts = battery.busVolts;
-  const controller = sizeController(array, settings, busVolts);
+  const controller = sizeController(array, settings, busVolts, hv ? Infinity : settings.controllerMaxPvIsc);
   const circuits = sizeCircuits(array, controller, inverter, settings, busVolts);
   const cables = circuits.cables;
   const breakers = circuits.breakers;
@@ -908,7 +1062,16 @@ export function computeSizing(lines: LoadLine[], rawSettings: SizingSettings): S
   const warnings: string[] = [...settingWarnings, ...circuits.warnings];
   if (!array.stringVocOk) {
     warnings.push(
-      `String open-circuit voltage (${array.stringVoc.toFixed(0)} V) exceeds the ${array.stringVocLimit.toFixed(0)} V safe limit for a ${hv ? settings.hvControllerMaxPvVolts : settings.controllerMaxPvVolts} V controller. Split the array into more parallel strings or choose a higher-voltage controller — exceeding max PV voltage destroys the controller instantly.`
+      `One panel's open-circuit voltage (${array.stringVocCold.toFixed(0)} V at ${settings.minModuleTempC} °C) exceeds the ${array.stringVocLimit.toFixed(0)} V operating limit of a ${limits.maxPvVolts} V controller. Choose a higher-voltage controller — exceeding max PV voltage destroys the controller instantly.`
+    );
+  } else if (!array.chargeVoltageOk) {
+    warnings.push(
+      `No string length works between this controller and battery: the longest safe string (${array.seriesPerString} in series) gives ${array.stringVmpHot.toFixed(0)} V on a hot day, and it needs at least ${array.minChargeVolts.toFixed(0)} V to charge. Choose a controller with a higher PV voltage limit.`
+    );
+  }
+  if (!hv && controller.type === 'MPPT' && settings.panelIsc > settings.controllerMaxPvIsc) {
+    warnings.push(
+      `A single string's short-circuit current (${settings.panelIsc} A) exceeds the ${settings.controllerMaxPvIsc} A the controller accepts. Choose a controller with a higher PV current rating.`
     );
   }
   if (settings.batteryChemistry === 'lead-acid' && settings.depthOfDischarge > 0.5) {

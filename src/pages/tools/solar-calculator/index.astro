@@ -67,6 +67,14 @@ import SolarCalculator from '../../../components/SolarCalculator.astro';
       performance ratio and your site's peak sun hours.
     </p>
     <p>
+      Panels are then wired into equal strings. The tool rejects any string
+      whose cold-weather voltage would exceed the charge controller's limit, or
+      whose hot-weather voltage is too low to charge the battery. Of what
+      remains it picks the fewest panels, then the fewest parallel strings. The
+      installed count can therefore be higher than the bare requirement: five
+      550 W panels on a 48 V bank become six, as two strings of three.
+    </p>
+    <p>
       Cables are sized twice — once for voltage drop and once for
       current-carrying capacity — and the larger answer wins. That matters:
       a cable can pass a 3% voltage-drop check at a cross-section that would
