@@ -447,14 +447,43 @@ double the units of lithium for the same usable energy.
 ### Stage 3 — PV array
 
 ```
-N_panels = CEIL( E_design x FoS / (PR x PSH x P_panel) )
-P_array  = N_panels x P_panel
+N_required = CEIL( E_design x FoS / (PR x PSH x P_panel) )
+N_panels   = N_series x N_parallel          # installed; >= N_required
+P_array    = N_panels x P_panel
 ```
+
+Choosing `N_series x N_parallel` (since 2026-12-30):
+
+```
+Voc_cold = Voc x (1 + coeff_Voc x (T_min - 25))
+Vmp_hot  = Vmp x (1 + coeff_Vmp x (T_max - 25))
+REJECT N_series if N_series x Voc_cold > V_pv_max - 5          # operating maximum
+REJECT N_series if N_series x Vmp_hot  < 1.2 x V_batt + 1      # keeps charging
+REJECT N_series if N_series x Voc      < 1.2 x V_batt + 5      # starts
+N_parallel = CEIL(N_required / N_series)
+CHOOSE fewest N_panels, then fewest N_parallel
+```
+
+The voltage rules are Victron's for the SmartSolar 250/100 (250 V absolute
+maximum, 245 V start-up/operating maximum, 70 A max PV short-circuit current).
+On an HV system the lower bound is `hvControllerMinPvVolts` instead. Worked
+example, JA Solar JAM72S30-550/MR on 48 V at 0 °C minimum, five required:
+
+| Arrangement | Panels | Cold Voc | Result |
+|---|---|---|---|
+| 1S x 5P | 5 | 53 V | Rejected: 35 V hot cannot charge 48 V |
+| 2S x 3P | 6 | 107 V | Valid, three strings |
+| **3S x 2P** | **6** | **160 V** | **Chosen: fewest panels, fewest strings** |
+| 4S x 2P | 8 | 213 V | Valid, more panels |
+| 5S x 1P | 5 | 267 V | Rejected: over 245 V |
+
+Before this, the engine took the longest string allowed and did not update the
+panel count: this case reported 5 panels and wired 4S x 2P, which is 8.
 
 On an HV system the same panels are re-strung for the HV inverter's MPPT
 window (`hvControllerMaxPvVolts`, default 800 V): the class example goes from
-24 strings of 4 to 8 strings of 13 (637 V Voc), cutting the PV circuit
-current from 420 A to 140 A.
+24 strings of 4 to 8 strings of 12 (640 V Voc at 0 °C), cutting the PV
+circuit current from 420 A to 140 A.
 
 `PSH` comes from the NASA POWER / offline-table path already specified above.
 `FoS` 1.25 default, `PR` 0.65 default (see discrepancy 1). Presets:
@@ -479,8 +508,12 @@ ceiling, which is the rule that actually destroys hardware:
 
 ```
 V_string_max = N_series x Voc_panel
-REQUIRE: V_string_max <= 0.8 x V_pv_max_controller    # 20% margin
+REQUIRE: V_string_max <= 0.8 x V_pv_max_controller    # card's 20% margin
 ```
+
+The engine replaces that flat margin with the temperature-corrected check in
+Stage 3; applying both would count the cold-weather rise twice. It also adds
+controllers until none sees more than `controllerMaxPvIsc`.
 
 Also carry the card's rule that a split array (some panels east, some west)
 needs one controller per orientation.

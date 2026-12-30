@@ -16,6 +16,7 @@ rationale and the 11-stage roadmap live in
 - `npm install` — install dependencies
 - `npm run dev` — local dev server at `localhost:4321` (runs `predev` first — copies the WASM binary, see Viewer engine below)
 - `npm run build` — production build to `./dist/`; run this before saying a change is done (runs `prebuild` first, same copy step)
+- `npm test` — solar engine test suite; CI (`.github/workflows/ci.yml`) runs `npm ci`, this and the build on every push
 - `npm run preview` — preview the production build locally
 
 ## Current architecture status
@@ -88,6 +89,17 @@ entering "AC ×2" as one row or two rows gives identical answers.
 HV MPPT (`hvControllerMaxPvVolts`). A 48 V bus on the class example needed
 1,447 A. Downstream stages use `battery.busVolts`, not the 384 V label.
 
+**The installed array is always series × parallel.** `sizeArray` rejects string
+lengths whose cold Voc exceeds the controller's operating maximum (5 V under
+its absolute maximum) or whose hot Vmp cannot charge the bank, then takes the
+fewest panels, then the fewest strings. `requiredPanelCount` is the energy
+requirement (95 for the class example); `panelCount` is what gets installed
+and priced (96, 12S × 8P). Temperature-corrected Voc *replaces* the course
+card's 20% voltage margin — don't add a flat margin back on top. The PV
+short-circuit limit is per controller, so `sizeController` meets it by
+splitting strings between units. Defaults are the Victron 250/100 and JA Solar
+JAM72S30-550/MR; `hvControllerMinPvVolts` (200 V) is an assumption.
+
 **One discount rate for every indicator.** NPV, BCR, IRR, payback and LCOE all
 use `discountRate` (the real rate `I` by default, or the eq. (13) WACC
 converted to real with the Fisher relation). Equations (4) and (6) use the
@@ -116,7 +128,7 @@ clamp every input; both `computeSizing` and `computeEconomics` must call them,
 because they receive the settings object separately.
 
 **`npm test` runs a standing suite** — `node --test` over `tests/solar/`,
-84 tests, no new dependencies. This is the exception to the repo's
+100 tests, no new dependencies. This is the exception to the repo's
 disposable-script convention: the solar maths is safety-relevant and two QA
 passes found twelve defects in it, so it earns permanent coverage. The suite
 checks the course's worked examples, reproduces the source paper's Tables 17
