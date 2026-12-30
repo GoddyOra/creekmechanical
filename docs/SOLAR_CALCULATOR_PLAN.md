@@ -460,6 +460,7 @@ Vmp_hot  = Vmp x (1 + coeff_Vmp x (T_max - 25))
 REJECT N_series if N_series x Voc_cold > V_pv_max - 5          # operating maximum
 REJECT N_series if N_series x Vmp_hot  < 1.2 x V_batt + 1      # keeps charging
 REJECT N_series if N_series x Voc      < 1.2 x V_batt + 5      # starts
+REJECT N_series if N_series x P_panel / V_batt x 1.25 > controllerMaxAmps
 N_parallel = CEIL(N_required / N_series)
 CHOOSE fewest N_panels, then fewest N_parallel
 ```
@@ -513,7 +514,8 @@ REQUIRE: V_string_max <= 0.8 x V_pv_max_controller    # card's 20% margin
 
 The engine replaces that flat margin with the temperature-corrected check in
 Stage 3; applying both would count the cold-weather rise twice. It also adds
-controllers until none sees more than `controllerMaxPvIsc`.
+controllers until none sees more than `controllerMaxPvIsc` or has to deliver
+more than `controllerMaxAmps`, sharing whole strings between them.
 
 Also carry the card's rule that a split array (some panels east, some west)
 needs one controller per orientation.
@@ -1279,3 +1281,11 @@ Not changed, but worth knowing: slide 192 gives a battery capacity loss of
 0.6% per °C above 25 °C, which the engine does not model; and slide 24 puts
 Nigerian sunshine at 3.15 h (coast) to 9 h (north), so the 4 h default is
 conservative outside the coastal belt.
+
+## String-selection pass — 2026-12-30
+
+The array is now chosen as a whole series-parallel arrangement (see Stage 3)
+and controllers are sized by whole strings, capped at 100 A each (Stage 4).
+The class example moves from 95 panels, which 8 strings of 13 never matched,
+to 96 in 8 strings of 12, still on one 250 A HV MPPT with no warnings. The
+default load's single 200 A controller becomes three of 60 A, one per string.

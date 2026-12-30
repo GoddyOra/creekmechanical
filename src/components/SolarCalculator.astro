@@ -134,8 +134,8 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     </div>
 
     <div class="notice solar-price-warning">
-      <strong>The prices below are placeholders, not quotes.</strong> They are
-      order-of-magnitude figures for the Nigerian market and every one is
+      <strong>The prices below are estimates, not quotes.</strong> They are
+      mid-range figures from public Nigerian listings and every one is
       editable. Replace them with real supplier prices before putting any
       weight on a payback period or NPV — those outputs are only ever as good
       as the costs you feed them.
@@ -308,6 +308,7 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     { key: 'lossFactor', label: 'Storage loss factor', step: 0.01, min: 1, hint: 'Course whiteboard: 1.0. WhatsApp card: 1.15.' },
     { key: 'controllerMaxPvVolts', label: 'Controller max PV volts', unit: 'V', step: 50, min: 50 },
     { key: 'controllerMaxPvIsc', label: 'Controller max PV short-circuit current', unit: 'A', step: 5, min: 1, hint: 'Per controller. Victron 250/100: 70 A. Extra strings are shared across more controllers.' },
+    { key: 'controllerMaxAmps', label: 'Largest charge controller', unit: 'A', step: 10, min: 10, max: 250, hint: 'Bigger arrays are split across several. Victron 250/100: 100 A.' },
     { key: 'hvControllerMaxPvVolts', label: 'HV inverter max PV volts', unit: 'V', step: 50, min: 50, hint: 'Used only on a high-voltage system, to string the same panels longer.' },
     { key: 'hvControllerMinPvVolts', label: 'HV inverter min PV volts', unit: 'V', step: 10, min: 12, hint: 'Lowest MPPT voltage. 200 V is a typical starting point; check your inverter.' },
     { key: 'acVolts', label: 'Mains voltage', unit: 'V', step: 10, min: 100 },
@@ -690,7 +691,7 @@ const applianceNames = [...new Set(APPLIANCE_CATALOG.map((a) => a.name))].sort()
     set('[data-r-inverter]', `${(result.inverter.ratedWatts / 1000).toFixed(1)} kW, ${result.inverter.acPhases === 3 ? 'three-phase' : 'single-phase'}, on a ${result.battery.busVolts.toFixed(0)} V battery bus — set by ${result.inverter.governedBy === 'class-total' ? 'grand total power' : result.inverter.governedBy}`);
     set('[data-r-battery]', `${(result.battery.installedWh / 1000).toFixed(1)} kWh installed (${(result.battery.bankNameplateWh / 1000).toFixed(1)} kWh needed) — ${result.battery.unitCount} × ${settings.batteryUnitVolts} V ${settings.batteryUnitAh} Ah (${result.battery.seriesCount}S × ${result.battery.parallelStrings}P)`);
     set('[data-r-array]', `${(result.array.arrayWatts / 1000).toFixed(2)} kWp — ${result.array.panelCount} × ${settings.panelWatts} W (${result.array.seriesPerString}S × ${result.array.parallelStrings}P${result.array.panelCount > result.array.requiredPanelCount ? `; ${result.array.requiredPanelCount} needed, rounded up to whole strings` : ''}). String Voc ${result.array.stringVocCold.toFixed(0)} V at ${settings.minModuleTempC} °C, limit ${result.array.stringVocLimit.toFixed(0)} V`);
-    set('[data-r-controller]', `${result.controller.unitCount > 1 ? `${result.controller.unitCount} × ` : ''}${result.controller.ratedAmps} A ${result.controller.type} — ${result.controller.exactAmps.toFixed(1)} A calculated`);
+    set('[data-r-controller]', `${result.controller.unitCount > 1 ? `${result.controller.unitCount} × ` : ''}${result.controller.ratedAmps} A ${result.controller.type} — ${result.controller.exactAmps.toFixed(1)} A calculated${result.controller.unitCount > 1 ? ` in total, up to ${result.controller.stringsPerController} string${result.controller.stringsPerController > 1 ? 's' : ''} each` : ''}`);
     set('[data-r-spd]', `${result.spd.type}, ${result.spd.kA} kA — ${result.spd.dcVolts} V DC / ${result.spd.acVolts} V AC`);
 
     const cablesBody = root.querySelector<HTMLTableSectionElement>('[data-cables-body]')!;

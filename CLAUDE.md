@@ -96,8 +96,9 @@ fewest panels, then the fewest strings. `requiredPanelCount` is the energy
 requirement (95 for the class example); `panelCount` is what gets installed
 and priced (96, 12S × 8P). Temperature-corrected Voc *replaces* the course
 card's 20% voltage margin — don't add a flat margin back on top. The PV
-short-circuit limit is per controller, so `sizeController` meets it by
-splitting strings between units. Defaults are the Victron 250/100 and JA Solar
+short-circuit limit (70 A) and charge rating (`controllerMaxAmps`, 100 A) are
+per controller, so `sizeController` meets them by sharing WHOLE strings
+between units; a string too powerful for one controller is rejected. Defaults are the Victron 250/100 and JA Solar
 JAM72S30-550/MR; `hvControllerMinPvVolts` (200 V) is an assumption.
 
 **One discount rate for every indicator.** NPV, BCR, IRR, payback and LCOE all
@@ -128,7 +129,7 @@ clamp every input; both `computeSizing` and `computeEconomics` must call them,
 because they receive the settings object separately.
 
 **`npm test` runs a standing suite** — `node --test` over `tests/solar/`,
-100 tests, no new dependencies. This is the exception to the repo's
+104 tests, no new dependencies. This is the exception to the repo's
 disposable-script convention: the solar maths is safety-relevant and two QA
 passes found twelve defects in it, so it earns permanent coverage. The suite
 checks the course's worked examples, reproduces the source paper's Tables 17

@@ -125,6 +125,8 @@ export interface SizingSettings {
   controllerMaxPvVolts: number;
   /** Max PV short-circuit amps one controller accepts. */
   controllerMaxPvIsc: number;
+  /** Rated charge amps of the largest controller to use (not HV hybrids). */
+  controllerMaxAmps: number;
   /** Max PV input volts of a high-voltage hybrid inverter's MPPT. */
   hvControllerMaxPvVolts: number;
   /** Lowest PV volts at which that MPPT works; check the inverter's sheet. */
@@ -181,9 +183,11 @@ export const DEFAULT_SETTINGS: SizingSettings = {
   minModuleTempC: 0,
   maxModuleTempC: 70,
 
-  // Victron SmartSolar MPPT 250/100: 250 V absolute max, 70 A max PV Isc.
+  // Victron SmartSolar MPPT 250/100: 250 V absolute max, 70 A max PV Isc,
+  // 100 A charge current.
   controllerMaxPvVolts: 250,
   controllerMaxPvIsc: 70,
+  controllerMaxAmps: 100,
   hvControllerMaxPvVolts: 800,
   hvControllerMinPvVolts: 200,
 
@@ -546,15 +550,22 @@ export interface StringLimits {
   minRunVolts: number;
   /** Open-circuit volts the controller needs before it starts. */
   minStartVolts: number;
+  /** Charge amps one controller can deliver; one string must fit within it. */
+  maxChargeAmps: number;
+  /** PV short-circuit amps one controller accepts. */
+  maxPvIsc: number;
 }
 
 export function stringLimits(settings: SizingSettings, systemVolts: SystemVolts): StringLimits {
   if (systemVolts === HV_BUS_VOLTS) {
-    // An HV hybrid's MPPT has its own window, independent of battery volts.
+    // An HV hybrid's MPPT has its own window, independent of battery volts,
+    // and spreads strings over several built-in inputs.
     return {
       maxPvVolts: settings.hvControllerMaxPvVolts,
       minRunVolts: settings.hvControllerMinPvVolts,
       minStartVolts: settings.hvControllerMinPvVolts,
+      maxChargeAmps: CONTROLLER_SIZES_A[CONTROLLER_SIZES_A.length - 1],
+      maxPvIsc: Infinity,
     };
   }
   const chargeVolts = systemVolts * CHARGE_VOLTS_RATIO;
@@ -562,7 +573,14 @@ export function stringLimits(settings: SizingSettings, systemVolts: SystemVolts)
     maxPvVolts: settings.controllerMaxPvVolts,
     minRunVolts: chargeVolts + MPPT_RUN_HEADROOM_VOLTS,
     minStartVolts: chargeVolts + MPPT_START_HEADROOM_VOLTS,
+    maxChargeAmps: settings.controllerMaxAmps,
+    maxPvIsc: settings.controllerMaxPvIsc,
   };
+}
+
+/** Charge current from `watts` of panels, with the course's 1.25 margin. */
+export function chargeAmps(watts: number, systemVolts: number): number {
+  return (watts / systemVolts) * 1.25;
 }
 
 export interface ArrayResult {
@@ -614,17 +632,19 @@ export function requiredPanels(audit: LoadAudit, settings: SizingSettings) {
  * Choose the series-parallel arrangement:
  *
  *   1. reject string lengths outside the controller's voltage window — cold
- *      Voc above its operating maximum, or too little voltage to charge;
+ *      Voc above its operating maximum, or too little voltage to charge —
+ *      and any string too powerful for one controller to carry, since a
+ *      string cannot be shared between two;
  *   2. install the fewest panels that still meet the requirement;
  *   3. on a tie, use the fewest parallel strings.
  *
  * Temperature correction REPLACES the course card's flat 20% voltage margin.
  * Applying both would count the same cold-weather rise twice.
  *
- * The PV current limit is per controller, so `sizeController` meets it by
- * sharing strings between units rather than by rejecting an arrangement here.
+ * Current limits are per controller, so for the array as a whole
+ * `sizeController` meets them by sharing strings between units.
  */
-export function sizeArray(audit: LoadAudit, settings: SizingSettings, limits: StringLimits): ArrayResult {
+export function sizeArray(audit: LoadAudit, settings: SizingSettings, limits: StringLimits, systemVolts: SystemVolts): ArrayResult {
   const required = requiredPanels(audit, settings);
   const { requiredPanelCount } = required;
 
@@ -642,14 +662,19 @@ export function sizeArray(audit: LoadAudit, settings: SizingSettings, limits: St
   const chargeOk = (series: number) =>
     series * vmpHot >= limits.minRunVolts - 1e-9 && series * settings.panelVoc >= limits.minStartVolts - 1e-9;
 
+  const ampsOk = (series: number) =>
+    chargeAmps(series * settings.panelWatts, systemVolts) <= limits.maxChargeAmps + 1e-9;
+
   const longest = Math.max(1, Math.floor(stringVocLimit / vocCold + 1e-9));
-  // If nothing fits the window, fall back to the longest string that is safe
-  // on voltage; the flags below make computeSizing warn about it.
+  // If nothing passes every check, fall back to the shortest string that can
+  // charge the bank (least current per controller), or failing that the
+  // longest that is safe on voltage. computeSizing warns in both cases.
   let seriesPerString = longest;
-  let parallelStrings = Math.ceil(requiredPanelCount / longest);
+  for (let series = longest; series >= 1; series--) if (vocOk(series) && chargeOk(series)) seriesPerString = series;
+  let parallelStrings = Math.ceil(requiredPanelCount / seriesPerString);
   let best = Infinity;
   for (let series = 1; series <= longest; series++) {
-    if (!vocOk(series) || !chargeOk(series)) continue;
+    if (!vocOk(series) || !chargeOk(series) || !ampsOk(series)) continue;
     const parallel = Math.ceil(requiredPanelCount / series);
     const installed = series * parallel;
     if (installed < best || (installed === best && parallel < parallelStrings)) {
@@ -698,40 +723,41 @@ export interface ControllerResult {
 }
 
 /**
- * `maxPvIsc` is the PV short-circuit current one controller accepts. An HV
- * hybrid inverter spreads strings over several built-in MPPT inputs, so the
- * caller leaves it unlimited there.
+ * Strings are indivisible, so controllers are sized by how many WHOLE strings
+ * each can carry — on charge current and on PV short-circuit current. Dividing
+ * the array's total current evenly would undersize the controller that gets
+ * the odd string.
  */
 export function sizeController(
   array: ArrayResult,
   settings: SizingSettings,
   systemVolts: number,
-  maxPvIsc: number = Infinity
+  limits: Pick<StringLimits, 'maxChargeAmps' | 'maxPvIsc'>
 ): ControllerResult {
   const useMppt = array.arrayWatts > 1000 || systemVolts >= 48;
   const arrayIsc = array.parallelStrings * settings.panelIsc;
 
-  const exactAmps = useMppt
-    ? (array.arrayWatts / systemVolts) * 1.25
-    : arrayIsc * 1.25;
+  const ampsPerString = useMppt
+    ? chargeAmps(array.seriesPerString * settings.panelWatts, systemVolts)
+    : settings.panelIsc * 1.25;
+  const exactAmps = ampsPerString * array.parallelStrings;
 
-  const maxUnit = CONTROLLER_SIZES_A[CONTROLLER_SIZES_A.length - 1];
-  const unitsForOutput = Math.max(1, Math.ceil(exactAmps / maxUnit));
-  const stringsPerUnit = Math.max(1, Math.floor(maxPvIsc / settings.panelIsc + 1e-9));
-  const unitsForPvIsc = useMppt ? Math.ceil(array.parallelStrings / stringsPerUnit) : 1;
-  const unitCount = Math.max(unitsForOutput, unitsForPvIsc);
-  const ratedAmps = roundUpTo(exactAmps / unitCount, CONTROLLER_SIZES_A);
+  const wholeStrings = (limit: number, perString: number) => Math.max(1, Math.floor(limit / perString + 1e-9));
+  const byOutput = wholeStrings(limits.maxChargeAmps, ampsPerString);
+  const byPvIsc = wholeStrings(limits.maxPvIsc, settings.panelIsc);
+  const unitCount = Math.ceil(array.parallelStrings / Math.min(byOutput, byPvIsc));
+  const stringsPerController = Math.ceil(array.parallelStrings / unitCount);
+  const ratedAmps = roundUpTo(ampsPerString * stringsPerController, CONTROLLER_SIZES_A);
 
   const base = useMppt
     ? `Array is ${array.arrayWatts >= 1000 ? 'over 1 kW' : `on a ${systemVolts} V bank`} — MPPT is 95-98% efficient against 70-75% for PWM.`
     : 'Small array on a low-voltage bank — PWM is adequate and cheaper.';
-
-  const splitReason = unitsForPvIsc > unitsForOutput
-    ? `${array.parallelStrings} parallel strings can deliver ${arrayIsc.toFixed(0)} A of short-circuit current, over the ${maxPvIsc.toFixed(0)} A one controller accepts, so the array splits across ${unitCount} controllers.`
-    : `${exactAmps.toFixed(0)} A exceeds the largest single ${maxUnit} A unit, so the array splits across ${unitCount} controllers.`;
+  const splitReason = byPvIsc < byOutput
+    ? `${array.parallelStrings} parallel strings can deliver ${arrayIsc.toFixed(0)} A of short-circuit current, over the ${limits.maxPvIsc.toFixed(0)} A one controller accepts, so the array splits across ${unitCount} controllers.`
+    : `${exactAmps.toFixed(0)} A is more than one ${limits.maxChargeAmps} A controller can carry, so the array splits across ${unitCount} controllers.`;
 
   return {
-    stringsPerController: Math.ceil(array.parallelStrings / unitCount),
+    stringsPerController,
     type: useMppt ? 'MPPT' : 'PWM',
     reason: unitCount > 1 ? `${base} ${splitReason}` : base,
     exactAmps,
@@ -1012,6 +1038,7 @@ export function sanitizeSettings(input: SizingSettings): { settings: SizingSetti
   fix('controllerMaxPvVolts', 12, 2000, 'Controller max PV volts');
   fix('hvControllerMaxPvVolts', 12, 2000, 'HV controller max PV volts');
   fix('controllerMaxPvIsc', 1, 2000, 'Controller max PV short-circuit current');
+  fix('controllerMaxAmps', 1, CONTROLLER_SIZES_A[CONTROLLER_SIZES_A.length - 1], 'Largest controller');
   fix('hvControllerMinPvVolts', 12, 2000, 'HV controller min PV volts');
   fix('dcDropLimit', 0.001, 0.2, 'DC volt-drop limit');
   fix('acDropLimit', 0.001, 0.2, 'AC volt-drop limit');
@@ -1050,10 +1077,10 @@ export function computeSizing(lines: LoadLine[], rawSettings: SizingSettings): S
   const inverter = sizeInverter(audit, settings, requiredArrayWatts);
   const hv = inverter.systemVolts === HV_BUS_VOLTS;
   const limits = stringLimits(settings, inverter.systemVolts);
-  const array = sizeArray(audit, settings, limits);
+  const array = sizeArray(audit, settings, limits, inverter.systemVolts);
   const battery = sizeBattery(audit, settings, inverter.systemVolts);
   const busVolts = battery.busVolts;
-  const controller = sizeController(array, settings, busVolts, hv ? Infinity : settings.controllerMaxPvIsc);
+  const controller = sizeController(array, settings, busVolts, limits);
   const circuits = sizeCircuits(array, controller, inverter, settings, busVolts);
   const cables = circuits.cables;
   const breakers = circuits.breakers;
@@ -1072,6 +1099,12 @@ export function computeSizing(lines: LoadLine[], rawSettings: SizingSettings): S
   if (!hv && controller.type === 'MPPT' && settings.panelIsc > settings.controllerMaxPvIsc) {
     warnings.push(
       `A single string's short-circuit current (${settings.panelIsc} A) exceeds the ${settings.controllerMaxPvIsc} A the controller accepts. Choose a controller with a higher PV current rating.`
+    );
+  }
+  const ampsEach = (controller.exactAmps / array.parallelStrings) * controller.stringsPerController;
+  if (ampsEach > limits.maxChargeAmps + 1e-9) {
+    warnings.push(
+      `One string delivers ${ampsEach.toFixed(0)} A of charge current, more than the ${limits.maxChargeAmps} A largest controller allowed. Raise the battery voltage or allow a larger controller.`
     );
   }
   if (settings.batteryChemistry === 'lead-acid' && settings.depthOfDischarge > 0.5) {

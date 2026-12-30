@@ -107,7 +107,27 @@ describe('PV string selection — controller current', () => {
     assert.ok(r.controller.arrayIsc > 70, 'precondition: too much for one');
     assert.ok(r.controller.unitCount > 1);
     assert.ok(r.controller.stringsPerController * 14 <= 70);
+  });
+
+  test('short-circuit current alone can force a split', () => {
+    const r = computeSizing(loadFor(6), S({ controllerMaxPvIsc: 20 }));
+    assert.equal(r.controller.unitCount, 2, '86 A of charge fits one unit; 28 A of PV current does not fit 20 A');
     assert.match(r.controller.reason, /short-circuit/);
+  });
+
+  test('no controller is asked for more than its 100 A rating, odd string included', () => {
+    for (let n = 1; n <= 27; n++) {
+      const r = computeSizing(loadFor(n), S());
+      const perString = ((r.array.seriesPerString * 550) / 48) * 1.25;
+      assert.ok(r.controller.ratedAmps <= 100, `${n} panels: ${r.controller.ratedAmps} A unit`);
+      assert.ok(r.controller.ratedAmps >= perString * r.controller.stringsPerController, `${n} panels: busiest unit`);
+      assert.ok(r.controller.unitCount * r.controller.stringsPerController >= r.array.parallelStrings, `${n} panels: every string has a home`);
+    }
+  });
+
+  test('a string too powerful for one controller is not chosen', () => {
+    const r = computeSizing(loadFor(4), S({ systemVoltage: '24' }));
+    assert.equal(`${r.array.seriesPerString}S × ${r.array.parallelStrings}P`, '2S × 2P', '4S × 1P would need 115 A from one controller');
   });
 
   test('a panel whose own current is over the limit is flagged', () => {
@@ -121,6 +141,12 @@ describe('PV string selection — nothing fits', () => {
     const r = computeSizing(FIVE_PANEL_LOAD, S({ controllerMaxPvVolts: 60 }));
     assert.equal(r.array.chargeVoltageOk, false);
     assert.ok(r.warnings.some((w) => w.includes('No string length works')));
+  });
+
+  test('when every chargeable string overloads the controller, the shortest is used and flagged', () => {
+    const r = computeSizing(loadFor(4), S({ controllerMaxAmps: 10 }));
+    assert.equal(r.array.seriesPerString, 2);
+    assert.ok(r.warnings.some((w) => w.includes('largest controller allowed')));
   });
 
   test('a stale Vmp above the new Voc is corrected and reported', () => {
@@ -138,7 +164,7 @@ describe('PV string selection — sweep', () => {
           for (const voc of [38, 49.9])
             for (let n = 1; n <= 60; n++) {
               const s = S({ controllerMaxPvVolts: maxPv, minModuleTempC: minT, panelVoc: voc, panelVmp: voc * 0.84 });
-              const a = sizeArray(auditLoads(loadFor(n), s), s, stringLimits(s, volts));
+              const a = sizeArray(auditLoads(loadFor(n), s), s, stringLimits(s, volts), volts);
               const ctx = `${n} panels, ${volts} V bank, ${maxPv} V controller, ${minT} °C, Voc ${voc}`;
               assert.equal(a.requiredPanelCount, n, ctx);
               assert.equal(a.panelCount, a.seriesPerString * a.parallelStrings, ctx);
@@ -153,6 +179,7 @@ describe('PV string selection — sweep', () => {
                 for (let p = 1; p <= 80; p++) {
                   if (q * p < n || q * voc * (1 - 0.00275 * (minT - 25)) > top) continue;
                   if (q * voc * 0.84 * (1 - 0.0035 * 45) < run || q * voc < start) continue;
+                  if ((q * 550 * 1.25) / volts > (hv ? 250 : 100)) continue;
                   if (!want || q * p < want[0] * want[1] || (q * p === want[0] * want[1] && p < want[1])) want = [q, p];
                 }
               assert.equal(a.stringVocOk && a.chargeVoltageOk, want !== null, ctx);

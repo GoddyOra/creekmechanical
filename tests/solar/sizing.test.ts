@@ -266,8 +266,8 @@ describe('Stages 5 & 6 — cables and breakers', () => {
       { name: 'fridge', loadClass: 'inductive', watts: 200, qty: 1, hours: 24, surge: 3 },
     ];
     const r = computeSizing(load, S());
-    const arrayIsc = r.array.parallelStrings * DEFAULT_SETTINGS.panelIsc;
-    close(r.cables[0].amps, arrayIsc * 1.25, 0.01, 'PV segment design current must be Isc x 1.25');
+    const isc = r.controller.stringsPerController * DEFAULT_SETTINGS.panelIsc;
+    close(r.cables[0].amps, isc * 1.25, 0.01, 'PV segment design current must be Isc x 1.25');
   });
 
   test('every cable carries its own design current and its breaker', () => {
